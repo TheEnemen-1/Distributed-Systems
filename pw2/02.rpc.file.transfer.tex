@@ -1,0 +1,757 @@
+% !TeX program = pdflatex
+% Standalone report: no external image, source-code, or bibliography files.
+% Compile twice: pdflatex -interaction=nonstopmode -halt-on-error 02.rpc.file.transfer.tex
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm,headheight=14pt]{geometry}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\fi
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{booktabs,array,tabularx}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{needspace}
+\usepackage{caption}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+\definecolor{ink}{HTML}{19334A}
+\definecolor{accent}{HTML}{246B8E}
+\definecolor{lightblue}{HTML}{EDF4F8}
+\definecolor{codebg}{HTML}{F7F8FA}
+\definecolor{codecomment}{HTML}{45674C}
+\newcommand{\studentname}{Nguy\~{\^e}n Minh Nh\d{\^a}t}
+\newcommand{\sid}{2410757}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+\captionsetup{font=small,labelfont=bf}
+\lstdefinestyle{source}{
+  language=C,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{codecomment},
+  stringstyle=\color{ink},
+  numbers=none,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  showspaces=false,
+  showtabs=false,
+  breaklines=true,
+  breakatwhitespace=false,
+  upquote=true,
+  tabsize=4,
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{black!20},
+  backgroundcolor=\color{codebg},
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=8pt,
+  belowskip=8pt,
+  captionpos=b
+}
+\lstdefinestyle{terminal}{style=source,language={},basicstyle=\ttfamily\footnotesize}
+\lstset{style=source,numbers=none}
+\hypersetup{
+  pdftitle={Distributed Systems - Practical Work 2: Remote Procedure Call (RPC) File Transfer System},
+  pdfauthor={Nguyen Minh Nhat (2410757)},
+  pdfsubject={ONC RPC service design, C implementation, and experimental verification}
+}
+\title{\vspace{-14mm}\textbf{Distributed Systems --- Practical Work 2}\\[4pt]
+  \Large Remote Procedure Call (RPC) File Transfer System\\[4pt]\large Technical Report}
+\author{\studentname\\Student ID: \sid\\
+  \small University of Science and Technology of Hanoi (USTH)}
+\date{Individual submission --- 100\% of the work}
+
+
+\begin{document}
+\maketitle
+\vspace{-5mm}
+\begin{abstract}
+This practical work upgrades a C file transfer application from a manually framed
+TCP protocol to ONC RPC using \texttt{rpcgen}, XDR, and \texttt{libtirpc}.
+Two remote procedures transfer bounded binary chunks at explicit 64-bit offsets,
+while an interactive client retains upload, download, and session commands.
+TCP-only transport, checked file I/O, validated filenames, and temporary staging
+protect normal transfer completion. The supplied experiment demonstrates a
+60-byte text upload and a 262\,144-byte binary download with matching MD5
+checksums. Separate normal and instrumented runs pass 30 automated test groups,
+including boundary sizes, malformed requests, and injected I/O failures.
+The implementation is intended for one active client in a trusted laboratory;
+it does not provide authenticated access, immutable download snapshots, or
+power-loss durability.
+\end{abstract}
+
+\section{Introduction and Technology Selection}
+\subsection{Objective and relationship to Practical Work 1}
+Slide 33/58 of the communication lecture requires an RPC upgrade of the TCP file
+transfer system, together with service and organization figures, implementation
+excerpts, and a work breakdown in a report named
+\texttt{02.rpc.file.transfer.tex} \cite{slides}.
+The workspace retains \texttt{pw1/} for TCP and \texttt{pw2/} for RPC; this follows
+the repository convention rather than the slide's suggested directory name
+\texttt{RPC}. This submission was completed individually.
+
+PW1 exposes the socket lifecycle directly: \texttt{socket}, \texttt{bind},
+\texttt{listen}, and \texttt{accept} on the server, with explicit connection
+setup on the client. Its application protocol uses a packed 336-byte control
+header, manual integer byte-order conversion, and exact-length socket I/O
+around a size-delimited binary stream. PW2 replaces this custom wire protocol
+with typed remote calls. The generated client stub marshals arguments, XDR
+encodes their platform-independent representation, and the server skeleton
+unmarshals and dispatches the request to a C handler \cite{oracle}.
+The transport still uses TCP; RPC changes the application abstraction.
+
+The CLI preserves \texttt{STOR}/\texttt{PUT}, \texttt{RETR}/\texttt{GET},
+\texttt{HELP}/\texttt{?}, and \texttt{QUIT}/\texttt{EXIT}. A plain upload filename
+is resolved in \texttt{client\_dir/}; an explicit local path is accepted but only
+its validated basename crosses the network. Downloads use
+\texttt{client\_dir/}, and server files reside in \texttt{server\_dir/}.
+These are FTP-inspired command names, not an implementation of standard FTP.
+
+\subsection{Framework evaluation}
+\begin{table}[H]
+\centering\small
+\caption{Design alternatives for this practical work.}
+\begin{tabularx}{\linewidth}{@{}L{25mm}YY@{}}
+\toprule
+Aspect & ONC RPC: selected & gRPC: evaluated alternative \\
+\midrule
+Application language & C handlers and generated C stubs & C++ service and client API \\
+Contract and encoding & \texttt{.x} declarations; XDR & \texttt{.proto} declarations; Protocol Buffers \\
+Build tools & \texttt{rpcgen}, compiler, \texttt{libtirpc} & Protocol compiler, gRPC plugin, C++ dependencies \\
+Reuse of PW1 & Retains C stdio, CLI structure, and file checks & Reuses concepts, with adaptation to a C++ API \\
+Service model here & Two synchronous chunk procedures & Unary or streaming services are possible \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+ONC RPC was selected because it permits direct reuse of the existing C approach,
+offers a compact XDR contract for binary data, and is available through native
+Ubuntu packages. Its bounded byte arrays make chunk limits explicit.
+The C++ gRPC quick start describes generated client/service code, while Protocol
+Buffers supplies its schema-based serialization \cite{grpc,protobuf}.
+gRPC is a credible alternative, particularly for a streaming interface, but its
+additional C++ toolchain was unnecessary for this focused exercise.
+This is a scope and integration decision, not a measured claim that XDR is
+faster or smaller than Protocol Buffers.
+
+\section{RPC Service Design}
+\subsection{Program identity, bounds, and types}
+The authoritative interface is \texttt{filetransfer.x}. The program identifier
+is \texttt{FILETRANSFER\_PROG = 0x20000001} and the version is
+\texttt{FILETRANSFER\_VERS = 2}. Procedures 1 and 2 are
+\texttt{UPLOAD\_CHUNK} and \texttt{DOWNLOAD\_CHUNK}, respectively.
+The actual implementation defines \texttt{MAX\_NAME = 240},
+\texttt{MAX\_CHUNK = 32768}, and \texttt{MAX\_MESSAGE = 255}.
+The filename bound is 240, rather than 256, and also leaves room for the
+internal staging prefix within a normal Linux filename component.
+
+\begin{table}[H]
+\centering\small
+\caption{The four XDR structures and their exact fields.}
+\begin{tabularx}{\linewidth}{@{}L{29mm}L{61mm}Y@{}}
+\toprule
+Structure & Fields in declaration order & Meaning \\
+\midrule
+\texttt{upload\_req} &
+\texttt{string filename<MAX\_NAME>};
+\texttt{hyper offset};
+\texttt{opaque data<MAX\_CHUNK>};
+\texttt{bool is\_last} &
+Destination basename, byte position, binary chunk, and final-chunk flag. \\
+\texttt{status\_res} &
+\texttt{transfer\_status err\_code};
+\texttt{string message<MAX\_MESSAGE>} &
+Upload application status and explanation. \\
+\texttt{download\_req} &
+\texttt{string filename<MAX\_NAME>};
+\texttt{hyper offset};
+\texttt{unsigned int chunk\_size} &
+Source basename, byte position, and requested maximum read length. \\
+\texttt{download\_res} &
+\texttt{transfer\_status err\_code};
+\texttt{string message<MAX\_MESSAGE>};
+\texttt{opaque data<MAX\_CHUNK>};
+\texttt{bool is\_eof} &
+Status, explanation, returned bytes, and end-of-file flag. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+XDR \texttt{hyper} represents a signed 64-bit offset; negative values are rejected
+by the handlers. The build defines \texttt{\_FILE\_OFFSET\_BITS=64} for local
+file positions. Variable-length \texttt{opaque} fields carry an explicit length,
+so NUL bytes have no string-termination meaning. XDR handles wire byte ordering
+and padding; the application does not transmit its native C structure layout.
+The status enum is \texttt{FT\_OK=0}, \texttt{FT\_INVALID=1},
+\texttt{FT\_IO\_ERROR=2}, and \texttt{FT\_NOT\_FOUND=3}.
+
+\subsection{Chunk semantics and boundary cases}
+The client maintains an offset $o$, initially zero, and advances it by the
+successful chunk length $n$. An upload at offset zero resets a staging file;
+a continuation must match its current size exactly. The final request closes
+and publishes that staged version. Downloads open the named regular file,
+seek to the requested offset, and return up to \texttt{chunk\_size} bytes.
+The accepted download size is $1\leq \texttt{chunk\_size}\leq32768$.
+
+There is no remote open-file handle or session token. Each call identifies a
+filename and offset and reopens its file. This is stateless at the RPC session
+level, but an upload retains persistent state in its staging file and enforces
+sequential progress; it is not an arbitrary random-write service.
+
+For the bundled client, $C=32768$ and a successful stable file of size $N$ uses
+\[
+q(N)=\left\lfloor\frac{N}{C}\right\rfloor+1
+\]
+calls in either direction. If $0<N<C$, one short chunk carries the final flag.
+An empty file uses one empty final request or reply. If $N=kC$, $k$ full chunks
+are followed by an empty final exchange: a full \texttt{fread} does not establish
+EOF. Thus a 32\,768-byte file uses two calls and a 65\,536-byte file uses three.
+The supplied 262\,144-byte binary uses eight full download replies plus one
+empty EOF reply. A 262\,267-byte test file uses eight full chunks and one
+123-byte final chunk. Explicit final flags, rather than connection closure,
+allow further commands within the same client process.
+
+\section{System Organization and Architecture}
+\subsection{Call pipeline and endpoint discovery}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  >=Latex,
+  box/.style={draw=ink,rounded corners=2pt,fill=lightblue,
+    text width=47mm,minimum height=12mm,align=center,font=\small},
+  flow/.style={<->,semithick,draw=ink},
+  note/.style={font=\scriptsize,align=center,fill=white,inner sep=2pt}
+]
+\node[box] (c) at (0,0) {\textbf{Client application}\\\texttt{client.c}};
+\node[box] (cs) at (0,-1.65) {Client stub\\\texttt{filetransfer\_clnt.c}};
+\node[box] (cx) at (0,-3.3) {XDR encode/decode\\\texttt{filetransfer\_xdr.c}};
+\node[box] (s) at (8,0) {\textbf{Service handlers}\\\texttt{server.c}};
+\node[box] (ss) at (8,-1.65) {Server skeleton\\\texttt{filetransfer\_svc.c}};
+\node[box] (sx) at (8,-3.3) {XDR decode/encode\\\texttt{filetransfer\_xdr.c}};
+\node[box] (disk) at (8,1.65) {Server storage\\\texttt{server\_dir/}};
+\node[box,text width=32mm] (bind) at (4,-5.3)
+  {\texttt{rpcbind}\\port 111\\program/version lookup};
+\draw[flow] (c) -- (cs);
+\draw[flow] (cs) -- (cx);
+\draw[flow] (sx) -- (ss);
+\draw[flow] (ss) -- (s);
+\draw[flow] (s) -- (disk);
+\draw[flow,very thick,draw=accent] (cx) -- node[note,above]
+  {TCP RPC records\\requests and replies} (sx);
+\draw[->,dashed,draw=accent] (cs.west) -- ++(-0.55,0) |-
+  node[note,pos=0.74,below] {client discovers endpoint} (bind.west);
+\draw[->,dashed,draw=accent] (ss.east) -- ++(0.55,0) |-
+  node[note,pos=0.74,below] {server registers endpoint} (bind.east);
+\end{tikzpicture}
+\caption{ONC RPC organization. XDR routines are linked into each executable.
+The registry supplies endpoint information; file bytes travel directly over
+the client--server TCP connection, not through port 111.}
+\label{fig:architecture}
+\end{figure}
+
+Generated registration and dispatch code provide the server's entry point.
+The client calls \texttt{clnt\_create} using the host, program, version, and
+transport name. The library discovers the registered service endpoint through
+\texttt{rpcbind}, then establishes the transport.
+A local-looking stub call still has remote failure modes: the caller checks
+RPC transport/decode status separately from the service's application status.
+\texttt{QUIT} destroys the local client handle; it is not a third remote procedure.
+
+\subsection{Upload and download sequence}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Latex,
+  endp/.style={draw=ink,fill=lightblue,rounded corners=2pt,
+    minimum width=38mm,minimum height=10mm,align=center,font=\small\bfseries},
+  msg/.style={->,semithick,draw=ink},
+  lab/.style={font=\scriptsize,align=center,fill=white,inner sep=2pt}]
+\node[endp] (c) at (0,0) {Client};
+\node[endp] (s) at (10,0) {Server};
+\draw[dashed,black!40] (c.south) -- (0,-10.8);
+\draw[dashed,black!40] (s.south) -- (10,-10.8);
+\node[lab,text=accent] at (5,-0.95) {\textbf{STOR: repeat until the final chunk}};
+\draw[msg] (0,-1.55) -- node[lab,above]
+  {\texttt{UPLOAD\_CHUNK(name, offset, data, is\_last)}} (10,-1.55);
+\node[lab,text width=39mm,anchor=east] at (9.8,-2.3)
+  {Offset zero: fresh\\\texttt{.rpc-upload-<name>}\\
+   Continuation: verify size};
+\draw[msg] (10,-3.15) -- node[lab,above]
+  {\texttt{status\_res}: check status; free reply; advance offset} (0,-3.15);
+\draw[msg] (0,-3.95) -- node[lab,above]
+  {Final request: \texttt{is\_last = TRUE} (possibly zero bytes)} (10,-3.95);
+\node[lab,anchor=east] at (9.8,-4.55)
+  {Check output close;\\\texttt{renameat(stage, final)}};
+\draw[msg] (10,-5.15) -- node[lab,above] {\texttt{FT\_OK}: completed upload published} (0,-5.15);
+\draw[black!20] (0,-5.6) -- (10,-5.6);
+\node[lab,text=accent] at (5,-6.1) {\textbf{RETR: repeat until the EOF reply}};
+\node[lab,anchor=west] at (0.2,-6.7)
+  {Create private stage:\\\texttt{.rpc-download-XXXXXX}};
+\draw[msg] (0,-7.35) -- node[lab,above]
+  {\texttt{DOWNLOAD\_CHUNK(name, offset, chunk\_size)}} (10,-7.35);
+\node[lab,anchor=east] at (9.8,-7.95) {Open; seek; read; check errors; close};
+\draw[msg] (10,-8.65) -- node[lab,above]
+  {\texttt{download\_res}: data, status, \texttt{is\_eof}} (0,-8.65);
+\node[lab,anchor=west] at (0.2,-9.35)
+  {Check; write; free reply; advance offset\\
+   EOF: close stage; \texttt{renameat(stage, final)}};
+\node[lab] at (5,-10.35)
+  {An error stops the transfer; completed destination versions remain intact.};
+\end{tikzpicture}
+\caption{Logical chunk exchanges and local publication steps. Staging replaces
+PW1's \texttt{.part} convention with reserved internal names. Each procedure
+call includes the generated stub/XDR/TCP path in Figure~\ref{fig:architecture}.}
+\label{fig:sequence}
+\end{figure}
+
+\subsection{Reliability, security, and limits}
+\begin{description}[style=nextline,leftmargin=0pt,font=\normalfont\bfseries]
+\item[TCP-only transport.]
+The generated server uses \texttt{rpcgen -s tcp}; the client selects
+\texttt{"tcp"}. A 32\,KiB application payload should not depend on legacy
+RPC/UDP buffer defaults, often around 8\,KiB. That value is not a universal UDP
+protocol maximum. TCP RPC record framing supports the chosen chunk size.
+
+\item[Checked staging and publication.]
+The server stages uploads under
+\texttt{.rpc-upload-}\allowbreak\texttt{<filename>}.
+The client uses \texttt{mkstemp} to create a private stage named
+\texttt{.rpc-download-}\allowbreak\texttt{XXXXXX}. These implement the same
+staging purpose as PW1's \texttt{.part} files without using that suffix.
+Offset zero recreates the upload stage, so a smaller replacement retains no
+old trailing bytes. Checked writes and successful output close precede a
+same-directory \texttt{renameat}. Existing completed files remain available
+until publication. Failed downloads remove their stages; an interrupted upload
+can retain a reserved stage that a later offset-zero transfer replaces.
+
+\Needspace{6\baselineskip}
+\item[Filename and file-type validation.]
+\texttt{valid\_filename} rejects empty or overlong names, a single dot,
+any occurrence of \texttt{..}, forward and backward slashes, nonprintable or
+non-ASCII bytes, and the reserved \texttt{.rpc-} prefix. Server-side checks
+remain necessary even though the normal client validates names.
+\texttt{file\_utils.h} anchors file operations to opened directories,
+uses \texttt{O\_DIRECTORY} and \texttt{O\_NOFOLLOW}, checks regular-file types,
+and uses \texttt{O\_NONBLOCK} to prevent FIFO opens from blocking before
+validation. Fresh upload stages use \texttt{O\_EXCL}; continuation stages
+must have one hard link and a size equal to the offset.
+
+\item[Memory ownership and error reporting.]
+The \texttt{-M} generated interface exposes caller-owned result storage.
+The client initializes every result and calls \texttt{xdr\_free} even after
+partial decoding failures. Server results own their allocated strings and
+buffers; \texttt{filetransfer\_prog\_2\_freeresult} releases them after dispatch.
+Allocation, file-open, read, write, close, and publication failures are checked.
+Transport failures use \texttt{clnt\_perror}; application errors use the status
+enum and message. Any failed CLI command preserves a nonzero process exit status.
+
+\item[Distributed-systems scope.]
+One active client is assumed. The generated server dispatches requests
+sequentially, but that alone does not isolate interleaved uploads of the same
+filename. Downloads reopen the current pathname on every call and therefore
+provide no immutable snapshot. A missing reply leaves uncertainty about whether
+a remote operation committed; offsets do not supply exactly-once execution.
+The service has no authentication or encryption. Same-directory rename provides
+normal atomic name replacement, not durability after power loss:
+no \texttt{fsync} policy is implemented. The checks do not defend against an
+attacker concurrently controlling the local storage directories.
+\end{description}
+
+\section{Implementation Highlights}
+\subsection{IDL contract}
+Listing~\ref{lst:idl} reproduces the complete compact interface, excluding its
+opening comment. The enum separates service failures from RPC transport errors.
+\begin{lstlisting}[caption={Authoritative XDR interface in filetransfer.x.},label={lst:idl}]
+const MAX_NAME = 240;
+const MAX_CHUNK = 32768;
+const MAX_MESSAGE = 255;
+
+enum transfer_status {
+    FT_OK = 0,
+    FT_INVALID = 1,
+    FT_IO_ERROR = 2,
+    FT_NOT_FOUND = 3
+};
+
+struct upload_req {
+    string filename<MAX_NAME>;
+    hyper offset;
+    opaque data<MAX_CHUNK>;
+    bool is_last;
+};
+
+struct status_res {
+    transfer_status err_code;
+    string message<MAX_MESSAGE>;
+};
+
+struct download_req {
+    string filename<MAX_NAME>;
+    hyper offset;
+    unsigned int chunk_size;
+};
+
+struct download_res {
+    transfer_status err_code;
+    string message<MAX_MESSAGE>;
+    opaque data<MAX_CHUNK>;
+    bool is_eof;
+};
+
+program FILETRANSFER_PROG {
+    version FILETRANSFER_VERS {
+        status_res UPLOAD_CHUNK(upload_req) = 1;
+        download_res DOWNLOAD_CHUNK(download_req) = 2;
+    } = 2;
+} = 0x20000001;
+\end{lstlisting}
+
+\subsection{Client loops and result ownership}
+\texttt{handle\_stor} opens a regular local source and checks the observed file
+size while reading. EOF determines the final flag; a source close failure is
+detected before the final remote commit. Listing~\ref{lst:client} is the exact
+request/reply portion of its loop, after the checked read and final-close logic.
+The generated \texttt{-M} call returns \texttt{enum clnt\_stat}, rather than a
+nullable pointer to a hidden static result.
+\begin{lstlisting}[caption={Upload loop excerpt from handle\_stor; surrounding read/close logic omitted.},label={lst:client}]
+        upload_req request = {
+            .filename = (char *)filename,
+            .offset = offset,
+            .data = {.data_len = (u_int)count, .data_val = buffer},
+            .is_last = last
+        };
+        status_res result = {0};
+        enum clnt_stat call_status = upload_chunk_2(&request, &result, client);
+        int failed = call_status != RPC_SUCCESS || result.err_code != FT_OK;
+        if (call_status != RPC_SUCCESS)
+            clnt_perror(client, "[ERROR] RPC UPLOAD_CHUNK failed");
+        else if (result.err_code != FT_OK)
+            fprintf(stderr, "[SERVER ERROR] %s\n", result.message);
+        xdr_free((xdrproc_t)xdr_status_res, (char *)&result);
+        if (failed) {
+            if (stream != NULL)
+                fclose(stream);
+            return -1;
+        }
+        offset += (quad_t)count;
+        if (last)
+            break;
+    }
+\end{lstlisting}
+
+\texttt{handle\_retr} similarly validates transport and application status,
+payload bounds, EOF flags, offset overflow, and progress before accepting data.
+A zero-length reply without EOF is rejected to prevent a non-progressing loop.
+The following exact excerpt shows checked output and unconditional reply cleanup.
+\begin{lstlisting}[caption={Download output and result cleanup in handle\_retr.}]
+        } else if (count != 0 &&
+                   fwrite(result.data.data_val, 1, count, stream) != count) {
+            fprintf(stderr, "[ERROR] Cannot write the download chunk.\n");
+            failed = 1;
+        }
+        /* -M stubs expose the result even when decoding fails partway. */
+        xdr_free((xdrproc_t)xdr_download_res, (char *)&result);
+\end{lstlisting}
+The client then checks \texttt{fclose} and \texttt{renameat} before printing
+download success. A failed transfer closes its stream and removes the private
+stage.
+
+\subsection{Server handlers}
+With \texttt{-M}, the implemented service signatures are:
+\begin{lstlisting}[caption={Service handler signatures; request metadata is supplied by the dispatcher.}]
+bool_t upload_chunk_2_svc(upload_req *request, status_res *result,
+                         struct svc_req *rpc_request);
+bool_t download_chunk_2_svc(download_req *request, download_res *result,
+                           struct svc_req *rpc_request);
+\end{lstlisting}
+
+The upload handler validates all parameters, obtains a staging descriptor, and
+checks sequential progress using the exact condition below. The staging-size
+test prevents gaps, backward writes, and continuation against an unrelated size.
+\begin{lstlisting}[caption={Upload continuation invariant in upload\_chunk\_2\_svc.}]
+    if (info.st_nlink != 1 || info.st_size != request->offset) {
+        code = FT_INVALID;
+        message = "Upload offset does not match the staging file size.";
+        goto done;
+    }
+\end{lstlisting}
+The same handler checks chunk writes and output close, then executes
+\texttt{renameat(directory, staging, directory, request->filename)} only when
+\texttt{request->is\_last} is true. A write, close, or publication error returns
+\texttt{FT\_IO\_ERROR} and removes the failed stage.
+
+In \texttt{download\_chunk\_2\_svc}, the source descriptor is checked before
+\texttt{fdopen}, and buffer allocation and seeking are checked before reading.
+The exact excerpt in Listing~\ref{lst:serverread} distinguishes read errors from
+legitimate short reads; buffer ownership moves into the result only on success.
+\begin{lstlisting}[caption={Checked server read and EOF determination.},label={lst:serverread}]
+    size_t count = fread(buffer, 1, request->chunk_size, stream);
+    if (ferror(stream)) {
+        message = "Cannot read the download chunk.";
+        goto done;
+    }
+    if (fclose(stream) != 0) {
+        stream = NULL;
+        message = "Cannot close the download input file.";
+        goto done;
+    }
+    stream = NULL;
+    result->data.data_val = buffer;
+    result->data.data_len = (u_int)count;
+    buffer = NULL;
+    /* Exact multiples deliberately require one final empty reply. */
+    result->is_eof = count < request->chunk_size;
+\end{lstlisting}
+
+\subsection{Build pipeline}
+The Makefile generates the header, client stub, TCP server skeleton/main, and
+XDR routines from \texttt{filetransfer.x}, using \texttt{rpcgen -C -M}.
+Here \texttt{-C} requests ANSI C output and \texttt{-M} supplies the result-storage
+API; it does not create a multithreaded server. The server-generation command is
+\texttt{rpcgen -C -M -s tcp -o filetransfer\_svc.c filetransfer.x}.
+A grouped-output rule regenerates all four outputs once, including during a
+parallel build, and requires GNU Make 4.3 or later.
+
+Handwritten sources use C11, \texttt{-Wall -Wextra}, large file offsets, and
+\texttt{-I/usr/include/tirpc}. Linking uses \texttt{-ltirpc}.
+Legacy generated-code warning exceptions are limited to generated objects.
+\texttt{make clean} removes executables, objects, and generated RPC files;
+authored sources, reports, runtime data, and test transcripts remain.
+Generated sources are never maintained by hand.
+
+\section{Experimental Verification and Results}
+\subsection{Environment, procedure, and evidence}
+Two terminals on the same Ubuntu/WSL host represent the logical client and server.
+The supplied session identifies user \texttt{nhat} and host
+\texttt{DESKTOP-JOM6VM1}. Communication through \texttt{localhost} demonstrates
+interprocess RPC, not communication between separate physical machines.
+Build and run commands are:
+\begin{lstlisting}[style=terminal,caption={Reproducible Ubuntu/WSL setup and terminal commands.}]
+cd ~/DS/pw2
+make
+sudo service rpcbind start
+# Terminal 1, from ~/DS/pw2:
+./rpc_server
+# Terminal 2, from ~/DS/pw2:
+./rpc_client localhost
+\end{lstlisting}
+
+The following boxes reproduce the supplied verified experiment exactly.
+The sample files were later removed during workspace cleanup; the hashes below
+identify the original samples, rather than newly regenerated random data.
+The 30-group test summary is supported separately by retained normal and
+instrumented execution logs and the current test driver.
+
+\begin{lstlisting}[style=terminal,caption={Supplied server-terminal transcript.}]
+nhat@DESKTOP-JOM6VM1:~/DS/pw2$ ./rpc_server
+[SERVER] Upload complete: sample_note.txt (60 bytes).
+[SERVER] Download complete: sample_binary.bin (262144 bytes).
+\end{lstlisting}
+
+\begin{lstlisting}[style=terminal,caption={Supplied client session.}]
+nhat@DESKTOP-JOM6VM1:~/DS/pw2$ ./rpc_client localhost
+Connected to RPC server at localhost over TCP (service version 2).
+Available commands:
+  STOR <filename>  Upload from client_dir/ (alias: PUT).
+  STOR <path>      Upload an explicit local path using its basename.
+  RETR <filename>  Download into client_dir/ (alias: GET).
+  HELP             Show this help message (alias: ?).
+  QUIT             Close the client (alias: EXIT).
+rpc> STOR sample_note.txt
+[OK] Upload complete: 'sample_note.txt' (60 bytes).
+rpc> RETR sample_binary.bin
+[OK] Download complete: 'sample_binary.bin' (262144 bytes).
+rpc> RETR non_existent.pdf
+[SERVER ERROR] File not found on the server.
+rpc> QUIT
+Goodbye.
+\end{lstlisting}
+
+\begin{lstlisting}[style=terminal,caption={Supplied MD5 verification, with both command outputs unchanged.}]
+nhat@DESKTOP-JOM6VM1:~/DS/pw2$ md5sum client_dir/sample_note.txt server_dir/sample_note.txt
+71cca7385ab3c0f6277c3a0480b3581d  client_dir/sample_note.txt
+71cca7385ab3c0f6277c3a0480b3581d  server_dir/sample_note.txt
+nhat@DESKTOP-JOM6VM1:~/DS/pw2$ md5sum server_dir/sample_binary.bin client_dir/sample_binary.bin
+470b3c9dc8c994ac91b3c3aa4f0a884f  server_dir/sample_binary.bin
+470b3c9dc8c994ac91b3c3aa4f0a884f  client_dir/sample_binary.bin
+\end{lstlisting}
+
+\begin{table}[H]
+\centering\small
+\caption{Results supported by the supplied session.}
+\begin{tabularx}{\linewidth}{@{}L{34mm}YY@{}}
+\toprule
+Operation & Observation & Result \\
+\midrule
+Text upload, 60 bytes & Matching source/destination MD5 & Pass \\
+Binary download, 262\,144 bytes & Matching source/destination MD5 & Pass \\
+Missing-file download & Explicit server error; subsequent QUIT succeeds & Pass \\
+Client termination & \texttt{Goodbye.}; handle is destroyed & Pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+MD5 is an external accidental-corruption check here, not authentication or an
+adversarial integrity mechanism. No digest is transmitted by the RPC protocol.
+The missing-file command causes exit status 1 even though QUIT remains graceful.
+The server's download-completion log describes successful server reading;
+it does not acknowledge successful client disk publication.
+
+\subsection{Automated test suite}
+From \texttt{pw2/}, \texttt{bash tests/run\_tests.sh} performs
+\texttt{make clean}, a parallel build, and the Python test driver.
+The driver starts isolated server/client working directories, uses generated
+stubs through the real CLI, and sends independent TCP/XDR probes that bypass
+client validation. The original client copy is removed before each download
+integrity test. A non-root run completes 30 groups; Table~\ref{tab:tests} accounts
+for all of them.
+
+\begin{table}[H]
+\centering\small
+\caption{Complete grouping of the 30 automated test groups.}
+\label{tab:tests}
+\begin{tabularx}{\linewidth}{@{}L{13mm}YL{13mm}@{}}
+\toprule
+Groups & Coverage & Result \\
+\midrule
+1--2 & TCP-only registration; missing remote file; automatic directories; QUIT & Pass \\
+3--8 & Six uploads: empty; 44-byte text; 32\,768 and 65\,536-byte exact multiples;
+262\,267-byte random binary; 30-byte filename-with-spaces sample & Pass \\
+9--14 & Six reconstructed downloads with matching MD5 checksums & Pass \\
+15--16 & HELP and aliases; explicit local upload paths; smaller, empty,
+and exact-chunk overwrites & Pass \\
+17--18 & Direct server traversal rejection; signed/overflowing offsets;
+chunk bounds; zero progress; missing stages & Pass \\
+19--20 & Atomic publication; sequential offsets; interrupted restart;
+symlink and FIFO rejection & Pass \\
+21--22 & Rename failures and temporary-file cleanup; unwritable directories & Pass \\
+23--24 & Oversized/truncated XDR and unknown procedures; missing local file;
+malformed/overlong CLI input; stdin EOF & Pass \\
+25 & 150 repeated downloads and result-cleanup paths & Pass \\
+26--27 & Injected client read/input-close and write/output-close failures & Pass \\
+28--30 & Established RPC connection failure; injected server I/O failures;
+unavailable server & Pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\texttt{tests/io\_faults.c} is a test-only preload library that makes selected
+read, write, and close operations fail deterministically. These tests verify
+that failures preserve completed destinations rather than merely returning an
+error string. Permission tests are skipped under root, where the group count
+is therefore 29. Scripts refuse an already registered version-2 service and
+retain results under the ignored \texttt{.test-runs/} directory.
+
+\begin{lstlisting}[style=terminal,caption={Automated and instrumented verification commands.}]
+cd ~/DS/pw2
+sudo service rpcbind start
+bash tests/run_tests.sh
+# Expected successful non-root summary:
+# All 30 test groups passed.
+
+PW2_SANITIZE=1 bash tests/run_tests.sh
+# AddressSanitizer and UndefinedBehaviorSanitizer build.
+# Restore normal binaries afterwards:
+make clean
+make
+
+# Compact English demonstration for new screenshots:
+bash tests/demo.sh
+\end{lstlisting}
+
+The retained normal and ASan/UBSan logs each report all 30 groups passing.
+The optional sanitizer mode uses \texttt{tests/lsan.supp}, restricted to
+\texttt{clnt\_tp\_create\_timed}, because the installed Ubuntu 26.04
+\texttt{libtirpc} exhibited a one-byte leak when service discovery failed.
+This exception does not suppress allocations originating in application reply
+decoding. Handwritten C also passed GCC's static analyzer with
+\texttt{-Wall -Wextra -Werror}. These results establish exercised behavior,
+not universal memory-safety proof: test servers are terminated rather than
+subjected to a complete leak check on every malformed-input path.
+No network-loss, power-failure, or simultaneous-writer correctness claim follows
+from this loopback experiment.
+
+\section{Work Breakdown: Individual Contribution}
+All practical-work responsibilities were completed individually by
+\studentname{} (Student ID: \sid), accounting for 100\% of the contribution.
+This adapts the lecture's group-work section to an individual submission;
+the two terminal windows are logical nodes operated by the same author,
+not separate contributors.
+
+\begin{table}[H]
+\centering\small
+\caption{Individual engineering and reporting responsibilities.}
+\begin{tabularx}{\linewidth}{@{}L{43mm}YL{23mm}@{}}
+\toprule
+Task & Responsibility and deliverable & Contributor \\
+\midrule
+System analysis and PW1 review & Compare CLI behavior, framing, directory
+conventions, and transfer guarantees; preserve PW1 unchanged & \studentname \\
+RPC/XDR interface design & Define bounded types, program/version identifiers,
+statuses, and the two chunk procedures & \studentname \\
+Server and security implementation & Validate requests, anchor file access,
+check I/O, stage uploads, and publish completed files & \studentname \\
+Client CLI and chunking logic & Implement aliases, offset/EOF handling,
+download publication, and RPC result ownership & \studentname \\
+Automated testing and sanitizer verification & Exercise boundary sizes,
+checksums, malformed calls, injected faults, and instrumented builds & \studentname \\
+LaTeX technical report & Prepare source-grounded descriptions, vector figures,
+selected code, experiment interpretation, and references & \studentname \\
+\midrule
+\textbf{Total} & \textbf{100\% of the submitted practical work} & \studentname \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The resulting system demonstrates the separation between application file
+semantics and generated remote-call machinery. Its principal improvement over
+PW1 is a typed, bounded service interface with explicit result ownership, while
+retaining binary-safe transfer and the interactive workflow. The stated
+single-client and laboratory assumptions delimit the guarantees supported by
+the implementation and experiments.
+
+\begin{thebibliography}{9}
+\bibitem{slides}
+Tran Giang Son, \emph{3. Communication in Distributed Systems},
+USTH course lecture, Practical Work 2: RPC File Transfer,
+slide 33/58 (PDF page 40), course handout
+\texttt{3. communication.md.pdf}.
+
+\bibitem{oracle}
+Oracle Corporation, \emph{ONC+ RPC Developer's Guide},
+Chapter 2: rpcgen Programming Guide, rpcgen Tutorial, updated November 2020.
+\url{https://docs.oracle.com/cd/E37838_01/html/E61058/rpcgenpguide-12915.html}.
+
+\bibitem{grpc}
+The gRPC Authors, \emph{C++ Quick Start}, gRPC Documentation.
+\url{https://grpc.io/docs/languages/cpp/quickstart/}.
+
+\bibitem{protobuf}
+Google, \emph{Protocol Buffers Documentation}.
+\url{https://protobuf.dev/}.
+
+\bibitem{source}
+\studentname, \emph{Distributed Systems Practical Works 1 \& 2},
+author's source code repository, \texttt{pw1/} and \texttt{pw2/}.
+\url{https://github.com/TheEnemen-1/Distributed-Systems}.
+\end{thebibliography}
+\end{document}
