@@ -1,0 +1,722 @@
+% !TeX program = pdflatex
+% Standalone report: no external image, source-code, or bibliography files.
+% Compile twice: pdflatex -interaction=nonstopmode -halt-on-error 01.tcp.file.transfer.tex
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm,headheight=14pt]{geometry}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\fi
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs,array,tabularx}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{needspace}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+\definecolor{ink}{HTML}{19334A}
+\definecolor{accent}{HTML}{246B8E}
+\definecolor{lightblue}{HTML}{EDF4F8}
+\definecolor{codebg}{HTML}{F7F8FA}
+\definecolor{codecomment}{HTML}{45674C}
+\newcommand{\studentname}{Nguy\~{\^e}n Minh Nh\d{\^a}t}
+\newcommand{\sid}{2410757}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+\captionsetup{font=small,labelfont=bf}
+\lstdefinestyle{source}{
+  language=C,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{codecomment},
+  stringstyle=\color{ink},
+  numbers=none,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  showspaces=false,
+  showtabs=false,
+  breaklines=true,
+  breakatwhitespace=false,
+  upquote=true,
+  tabsize=4,
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{black!20},
+  backgroundcolor=\color{codebg},
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=8pt,
+  belowskip=8pt,
+  captionpos=b
+}
+\lstdefinestyle{terminal}{style=source,language={},basicstyle=\ttfamily\footnotesize}
+\lstset{style=source,numbers=none}
+\hypersetup{
+  pdftitle={Distributed Systems - Practical Work 1: 1-to-1 TCP File Transfer},
+  pdfauthor={Nguyen Minh Nhat (2410757)},
+  pdfsubject={Protocol design, C socket implementation, and experimental verification}
+}
+\title{\vspace{-14mm}\textbf{Distributed Systems --- Practical Work 1}\\[4pt]
+  \Large 1-to-1 TCP File Transfer\\[4pt]\large Technical Report}
+\author{\studentname\\Student ID: \sid\\
+  \small University of Science and Technology of Hanoi (USTH)}
+\date{Individual submission --- 100\% of the work}
+
+\begin{document}
+\maketitle
+\vspace{-5mm}
+\begin{abstract}
+This work implements a command-line file transfer service in C using one
+persistent TCP connection between one client and one server. A fixed 336-byte
+control header alternates with a size-delimited raw binary stream. The design
+adapts selected FTP commands and reply codes while using a different wire format.
+The implementation handles partial socket operations and stages received files
+under a temporary name. Two terminals on the same host simulate the two nodes.
+The supplied experiment transfers a 10\,MiB binary file and a 31-byte text file;
+matching SHA-256 digests verify both destination copies. A missing-file request
+also produces the expected error response.
+\end{abstract}
+
+\section{Introduction and Background}
+\label{sec:intro}
+\subsection{Objective and scope}
+The final three lecture slides (slides 49--51, PDF pages 67--69) define a
+one-server, one-client file transfer exercise using TCP sockets and a CLI
+\cite{slides}. The implementation consists of \texttt{protocol.h},
+\texttt{server.c}, and \texttt{client.c}. It supports repeated uploads and downloads
+within a session. All design, implementation, experiments, and reporting were
+completed individually by \studentname{} (\sid).
+
+The two logical nodes run in separate terminal windows in the same Ubuntu/WSL
+environment. The server uses \texttt{server\_dir/}; the client uses
+\texttt{client\_dir/}. This is a local process-to-process experiment over loopback,
+rather than evidence of communication across two physical machines.
+
+\subsection{Relationship to RFC 959}
+RFC 959 separates commands/replies on a control connection from file bytes on a
+data connection \cite[Secs.~2.3, 3]{rfc959}. This implementation serializes both
+phases on one socket. It is FTP-inspired and does not interoperate with a
+standard FTP client.
+
+\begin{table}[H]
+\centering\small
+\caption{Standard FTP and the implemented application protocol.}
+\label{tab:comparison}
+\begin{tabularx}{\linewidth}{@{}L{25mm}YY@{}}
+\toprule
+Aspect & RFC 959 FTP & This implementation \\
+\midrule
+Connections & Separate control and data channels & One persistent TCP connection \\
+Control format & Text commands and replies & Fixed binary \texttt{ctrl\_hdr\_t} \\
+Transfer setup & Negotiated data endpoint & \texttt{150} starts a data phase on the same socket \\
+Completion & \texttt{226} includes data-channel closure & \texttt{226} ends a transfer; session remains open \\
+Command scope & Broad command set & \texttt{STOR}, \texttt{RETR}, \texttt{QUIT} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\texttt{STOR} stores client data at the server; \texttt{RETR} obtains a copy of a
+server file; \texttt{QUIT} ends the session \cite[Sec.~4.1]{rfc959}. The CLI aliases
+\texttt{PUT}, \texttt{GET}, and \texttt{EXIT} map to these three operations.
+\texttt{HELP} is local and sends no protocol request.
+
+\begin{table}[H]
+\centering\small
+\caption{Selected FTP reply meanings and their use in this program.}
+\label{tab:replies}
+\begin{tabularx}{\linewidth}{@{}L{11mm}YY@{}}
+\toprule
+Code & RFC 959 meaning (paraphrased) & Meaning in the implementation \\
+\midrule
+150 & File accepted; data connection imminent & Ready; \texttt{RETR} reply carries the byte count \\
+221 & Control session closing & \texttt{Goodbye}; close the session \\
+226 & File action succeeded; data connection closing & \texttt{Transfer complete}; keep the socket open \\
+550 & File unavailable or access denied & Missing/nonregular file or create/access failure \\
+553 & Disallowed file name & Server-side name validation failed \\
+\bottomrule
+\end{tabularx}
+\end{table}
+The standard meanings are specified in RFC 959, Section~4.2 \cite{rfc959}.
+The implementation also uses \texttt{451} for server-side write/finalization
+errors and \texttt{502} for an unknown command code. Constants declared in
+\texttt{protocol.h} are not necessarily emitted on every corresponding failure;
+for example, an invalid magic value aborts the session.
+
+\section{System Design and Implementation}
+\label{sec:design}
+\subsection{Wire format and stream framing}
+Each request or reply is one packed header. The integer fields are encoded in
+network byte order using \texttt{htonl}/\texttt{ntohl} and
+\texttt{htobe64}/\texttt{be64toh}. \texttt{send\_hdr} zero-initializes the structure;
+\texttt{recv\_hdr} checks the magic value and terminates the received strings.
+The numeric request codes are \texttt{1} (\texttt{STOR}), \texttt{2}
+(\texttt{RETR}), and \texttt{3} (\texttt{QUIT}); the command names typed at the CLI
+are not transmitted as text commands.
+
+\begin{table}[H]
+\centering\small
+\caption{Control header layout. Offsets and lengths are in bytes.}
+\label{tab:header}
+\begin{tabularx}{\linewidth}{@{}L{12mm}L{29mm}L{14mm}Y@{}}
+\toprule
+Offset & Field & Length & Purpose \\
+\midrule
+0 & \texttt{magic} & 4 & \texttt{0x46545031} (\texttt{FTP1}) \\
+4 & \texttt{code} & 4 & Request identifier or numeric reply code \\
+8 & \texttt{file\_size} & 8 & Payload length when applicable \\
+16 & \texttt{filename} & 256 & NUL-padded file name \\
+272 & \texttt{message} & 64 & NUL-padded explanatory message \\
+\bottomrule
+\end{tabularx}
+\end{table}
+Thus, $H=4+4+8+256+64=336$ bytes. The \texttt{packed} attribute and compile-time
+assertion enforce this layout for the GNU C implementation.
+\texttt{MAX\_FILENAME} is 256 and \texttt{MAX\_MSG} is 64.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[caption={Packed control header from protocol.h.},label={lst:header}]
+typedef struct __attribute__((packed)) {
+    uint32_t magic;                  /* PROTO_MAGIC                        */
+    uint32_t code;                   /* CMD_* (request) or REPLY_* (reply) */
+    uint64_t file_size;              /* exact payload size in bytes        */
+    char     filename[MAX_FILENAME]; /* sanitised base name, NUL padded    */
+    char     message[MAX_MSG];       /* human-readable text, NUL padded    */
+} ctrl_hdr_t;
+
+_Static_assert(sizeof(ctrl_hdr_t) == 4 + 4 + 8 + MAX_FILENAME + MAX_MSG,
+               "ctrl_hdr_t must have no padding");
+\end{lstlisting}
+\end{minipage}\par
+
+
+TCP presents a byte stream and does not preserve application write boundaries.
+One header may require several reads, or bytes belonging to adjacent phases
+may already be buffered together. After accepting a transfer, the receiver
+consumes exactly $N$ raw payload bytes, then resumes reading 336-byte headers.
+No delimiter, terminator, per-chunk header, or connection closure marks a file's
+end. Arbitrary binary bytes therefore remain unambiguous. The 65\,536-byte
+\texttt{CHUNK\_SIZE} bounds the streaming buffer; file contents are not loaded
+entirely into memory. A zero-length file skips the data loop.
+
+\subsection{Session sequence}
+Figure~\ref{fig:sequence} shows application messages together with the underlying
+TCP handshake. The handshake is performed by the operating system during
+\texttt{connect}/\texttt{accept}; it is not a \texttt{ctrl\_hdr\_t} exchange.
+For an upload, the request supplies $N$; the \texttt{150} response has size zero.
+For a download, the request has size zero and the \texttt{150} response supplies
+$M$. A successful transfer uses three control headers, for $N+1008$ application
+bytes for an $N$-byte file, excluding TCP/IP overhead.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,>=Latex,
+  endpoint/.style={draw=ink,fill=lightblue,rounded corners=2pt,
+    minimum width=36mm,minimum height=10mm,align=center,font=\small\bfseries},
+  msg/.style={->,semithick,draw=ink},
+  payload/.style={->,very thick,draw=accent},
+  lab/.style={font=\scriptsize,fill=white,inner sep=2pt,align=center},
+  phase/.style={font=\scriptsize\bfseries,text=accent,anchor=east}
+]
+\node[endpoint] (c) at (0,0) {Client\\\normalfont\texttt{client.c}};
+\node[endpoint] (s) at (9.7,0) {Server\\\normalfont\texttt{server.c}};
+\draw[dashed,black!45] (c.south) -- (0,-12.8);
+\draw[dashed,black!45] (s.south) -- (9.7,-12.8);
+\node[phase] at (-0.2,-1.2) {TCP};
+\draw[msg] (0,-0.85) -- node[lab,above] {SYN} (9.7,-0.85);
+\draw[msg] (9.7,-1.5) -- node[lab,above] {SYN + ACK} (0,-1.5);
+\draw[msg] (0,-2.15) -- node[lab,above] {ACK: one TCP connection established} (9.7,-2.15);
+\draw[black!15] (0,-2.55) -- (9.7,-2.55);
+\node[phase] at (-0.2,-3.55) {STOR};
+\draw[msg] (0,-2.95) -- node[lab,above] {336 B: STOR, filename, size $N$} (9.7,-2.95);
+\draw[msg] (9.7,-3.65) -- node[lab,above] {336 B: 150 Ready, size 0} (0,-3.65);
+\draw[payload] (0,-4.35) -- node[lab,above] {Raw data: exactly $N$ bytes} (9.7,-4.35);
+\node[lab,anchor=west] at (9.7,-4.75) {Close \texttt{.part};\\rename to final name};
+\draw[msg] (9.7,-5.3) -- node[lab,above] {336 B: 226 Transfer complete} (0,-5.3);
+\draw[black!15] (0,-5.7) -- (9.7,-5.7);
+\node[phase] at (-0.2,-6.7) {RETR};
+\draw[msg] (0,-6.1) -- node[lab,above] {336 B: RETR, filename, size 0} (9.7,-6.1);
+\draw[msg] (9.7,-6.8) -- node[lab,above] {336 B: 150 Ready, size $M$} (0,-6.8);
+\draw[payload] (9.7,-7.5) -- node[lab,above] {Raw data: exactly $M$ bytes} (0,-7.5);
+\node[lab,anchor=east] at (0,-7.9) {Close \texttt{.part};\\rename to final name};
+\draw[msg] (9.7,-8.45) -- node[lab,above] {336 B: 226 Transfer complete} (0,-8.45);
+\draw[black!15] (0,-8.85) -- (9.7,-8.85);
+\node[phase] at (-0.2,-9.55) {Error};
+\draw[msg] (0,-9.25) -- node[lab,above] {336 B: RETR khong\_ton\_tai.pdf} (9.7,-9.25);
+\draw[msg] (9.7,-9.95) -- node[lab,above] {336 B: 550; no data phase} (0,-9.95);
+\draw[black!15] (0,-10.35) -- (9.7,-10.35);
+\node[phase] at (-0.2,-11.05) {QUIT};
+\draw[msg] (0,-10.75) -- node[lab,above] {336 B: QUIT} (9.7,-10.75);
+\draw[msg] (9.7,-11.45) -- node[lab,above] {336 B: 221 Goodbye} (0,-11.45);
+\node[lab] at (4.85,-12.2) {Both processes close the session socket; TCP teardown follows.};
+\end{tikzpicture}
+\caption{Sequence of a session over one TCP connection. Arrows denote logical
+exchanges, not individual TCP segments. Local finalization and network events
+are schematic; the server does not wait for a client disk-commit acknowledgment.}
+\label{fig:sequence}
+\end{figure}
+
+\Needspace{9\baselineskip}
+\subsection{Module architecture and socket lifecycle}
+Figure~\ref{fig:architecture} separates the two executables, their common
+compile-time helpers, the single network connection, and local disk access.
+\texttt{protocol.h} is included in both programs; it is not a third process or a
+network relay.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  x=1cm,y=1cm,>=Latex,
+  module/.style={draw=ink,rounded corners=2pt,fill=white,
+    text width=54mm,align=center,font=\small,minimum height=12mm},
+  disk/.style={draw=accent,rounded corners=3pt,fill=lightblue,
+    text width=54mm,align=center,font=\small,minimum height=16mm},
+  flow/.style={<->,semithick,draw=ink},
+  labeltext/.style={font=\scriptsize,fill=white,inner sep=2pt,align=center}
+]
+\node[module] (cli) at (0,0) {\textbf{Client: \texttt{client.c}}\\CLI parsing; HELP; command aliases};
+\node[module] (dispatch) at (8.2,0) {\textbf{Server: \texttt{server.c}}\\\texttt{accept}; \texttt{handle\_session}; dispatch};
+\node[module] (operations) at (0,-1.75) {\texttt{do\_stor} / \texttt{do\_retr}\\Local paths; \texttt{.part}; rename; replies};
+\node[module] (handlers) at (8.2,-1.75) {\texttt{handle\_stor} / \texttt{handle\_retr}\\Validate names; \texttt{.part}; rename; serve};
+\node[module,fill=lightblue] (cp) at (0,-3.8) {\textbf{\texttt{protocol.h} helpers}\\Header encoding; exact socket I/O;\\binary streaming; name sanitization};
+\node[module,fill=lightblue] (sp) at (8.2,-3.8) {\textbf{\texttt{protocol.h} helpers}\\Header encoding; exact socket I/O;\\binary streaming; name sanitization};
+\node[disk] (cd) at (0,-6.1) {\textbf{Client disk: \texttt{client\_dir/}}\\Upload source; download \texttt{.part}\\then rename to final file};
+\node[disk] (sd) at (8.2,-6.1) {\textbf{Server disk: \texttt{server\_dir/}}\\Download source; upload \texttt{.part}\\then rename to final file};
+\draw[flow] (cli) -- (operations);
+\draw[flow] (dispatch) -- (handlers);
+\draw[flow] (operations) -- (cp);
+\draw[flow] (handlers) -- (sp);
+\draw[flow,very thick,draw=accent] (cp.east) -- node[labeltext,text width=20mm]
+  {One TCP\\connection\\336 B header\\$+$ raw bytes} (sp.west);
+\draw[flow] (cp) -- node[labeltext] {\texttt{fread} / \texttt{fwrite}} (cd);
+\draw[flow] (sp) -- node[labeltext] {\texttt{fread} / \texttt{fwrite}} (sd);
+\begin{scope}[on background layer]
+\node[draw=black!30,rounded corners=4pt,fill=black!2,
+  fit=(cli)(operations)(cp),inner sep=5mm] {};
+\node[draw=black!30,rounded corners=4pt,fill=black!2,
+  fit=(dispatch)(handlers)(sp),inner sep=5mm] {};
+\end{scope}
+\end{tikzpicture}
+\caption{System architecture. Both executables compile the same shared protocol
+helpers and read/write their own local directory. The command handlers manage
+file opening, closing, and renaming.}
+\label{fig:architecture}
+\end{figure}
+
+The server changes to its storage directory, calls \texttt{socket}, enables
+\texttt{SO\_REUSEADDR}, binds an IPv4 endpoint, and calls \texttt{listen} and
+\texttt{accept}. It handles one session at a time, closes that accepted socket,
+and returns to \texttt{accept}. The listening backlog of five does not provide
+concurrent file transfers. The client resolves the host through
+\texttt{gethostbyname}, creates an IPv4 socket, calls \texttt{connect}, and runs
+its interactive command loop. Both executables ignore \texttt{SIGPIPE};
+\texttt{send\_all} also uses \texttt{MSG\_NOSIGNAL}. The server binds
+\texttt{INADDR\_ANY}, while the reported experiment connects through
+\texttt{localhost:2121}.
+
+\subsection{Reliable I/O on the TCP byte stream}
+The exact routines in Listing~\ref{lst:io} advance the buffer pointer by the
+actual byte count and retry an interrupted call (\texttt{EINTR}). They handle
+partial operations caused by TCP segmentation, buffering, or scheduling;
+they do not control the segmentation itself. \texttt{recv\_all} distinguishes an
+EOF before any byte from an EOF partway through the requested block. The file
+stream receiver treats any EOF before the advertised file length as failure,
+including an EOF at a chunk boundary.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[caption={Exact-length send and receive loops from protocol.h; only the explanatory comment between functions is omitted.},label={lst:io}]
+static inline int send_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+
+    while (len > 0) {
+        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return IO_ERR;
+        }
+        if (n == 0) {                /* should not happen on a TCP socket */
+            errno = ECONNRESET;
+            return IO_ERR;
+        }
+        p   += (size_t)n;
+        len -= (size_t)n;
+    }
+    return IO_OK;
+}
+
+static inline int recv_all(int fd, void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+
+    while (got < len) {
+        ssize_t n = recv(fd, p + got, len - got, 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return IO_ERR;
+        }
+        if (n == 0) {                /* EOF */
+            if (got == 0)
+                return IO_EOF;
+            errno = ECONNABORTED;    /* truncated message */
+            return IO_ERR;
+        }
+        got += (size_t)n;
+    }
+    return IO_OK;
+}
+\end{lstlisting}
+\end{minipage}\par
+
+
+\texttt{send\_file\_stream} reads at most 64\,KiB and calls \texttt{send\_all} for
+each block until the advertised size is exhausted. \texttt{recv\_file\_stream}
+uses \texttt{recv\_all} and \texttt{fwrite} for the same exact size. If the receiving
+disk fails, it continues consuming and discarding the remaining payload so that
+the following reply or request is still aligned. A broken or truncated network
+stream instead terminates the session. These policies prevent file bytes from
+being mistaken for the next header in a cooperative session.
+
+\subsection{Temporary files and transfer finalization}
+Before these excerpts, \texttt{sanitize\_filename} keeps the last component of a
+path, recognizes both slash styles, and rejects empty names, \texttt{.},
+\texttt{..}, or a base name longer than 240 bytes. A server-side rejection
+produces \texttt{553}; the normal client may reject such input locally first.
+Uploads may read a full local path, but only its sanitized base name is sent.
+This restricts path components; it does not provide a complete security sandbox
+against local symbolic-link manipulation.
+
+For \texttt{STOR}, the server creates \texttt{<name>.part} before sending
+\texttt{150}. It then receives the declared payload, checks \texttt{fclose}, and
+renames the temporary file only after successful local completion. A local
+write or rename failure leads to \texttt{451}; a network failure removes the
+temporary file and ends the session. Listing~\ref{lst:stor} is an excerpt from
+\texttt{handle\_stor}, after name validation. Diagnostic output is omitted;
+the surrounding function declaration is omitted as well.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[caption={Server-side STOR staging and commit in server.c; diagnostic statements omitted.},label={lst:stor}]
+    /* Write to <name>.part first; rename on success -> no half-written files */
+    snprintf(tmp, sizeof tmp, "%s.part", name);
+    fp = fopen(tmp, "wb");                         /* binary mode */
+    if (!fp) {
+        return reply(fd, REPLY_NO_FILE, 0, "Cannot create file");
+    }
+
+    if (reply(fd, REPLY_READY, 0, "Ready for data transfer") != IO_OK) {
+        fclose(fp);
+        unlink(tmp);
+        return IO_ERR;
+    }
+
+    if (recv_file_stream(fd, fp, req->file_size, &local_err) != IO_OK) {
+        fclose(fp);
+        unlink(tmp);
+        return IO_ERR;                             /* stream is broken: drop client */
+    }
+
+    if (fclose(fp) != 0)
+        local_err = 1;
+    if (!local_err && rename(tmp, name) != 0)
+        local_err = 1;
+
+    if (local_err) {
+        unlink(tmp);
+        return reply(fd, REPLY_LOCAL_ERR, 0, "Local error writing file");
+    }
+
+    return reply(fd, REPLY_COMPLETE, req->file_size, "Transfer complete");
+\end{lstlisting}
+\end{minipage}\par
+
+
+For \texttt{RETR}, the server opens the file in \texttt{rb} mode, verifies it is
+regular with \texttt{fstat}, sends \texttt{150} with the actual size, streams that
+many bytes, and sends \texttt{226}. It reads its source file and does not create
+a server-side temporary file. The receiving client performs the \texttt{.part}
+staging shown in Listing~\ref{lst:retr}. This excerpt follows receipt of
+\texttt{150}; diagnostic output and its diagnostic-only conditional are omitted.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[caption={Client-side RETR staging in client.c, following the 150 response; diagnostics omitted.},label={lst:retr}]
+    /* Write to <base_name>.part first to avoid partial files on failure */
+    snprintf(tmp_name, sizeof tmp_name, "%s.part", base_name);
+    fp = fopen(tmp_name, "wb");                    /* binary mode */
+    if (!fp) {
+        local_err = 1;
+    }
+
+    /* Phase 2: Consume exact rep.file_size bytes from TCP stream */
+    if (recv_file_stream(fd, fp, rep.file_size, &local_err) != IO_OK) {
+        if (fp) {
+            fclose(fp);
+            unlink(tmp_name);
+        }
+        return -1;
+    }
+
+    if (fp) {
+        if (fclose(fp) != 0)
+            local_err = 1;
+        if (!local_err && rename(tmp_name, base_name) != 0)
+            local_err = 1;
+        if (local_err)
+            unlink(tmp_name);
+    }
+
+    /* Read trailing 226 Transfer complete header to keep stream aligned */
+    if (recv_hdr(fd, &done) != IO_OK)
+        return -1;
+    return 0;
+\end{lstlisting}
+\end{minipage}\par
+
+
+The current client renames a completed download \emph{before} reading the
+trailing reply. That reply is printed without checking specifically for
+\texttt{226}; the upload completion reply is also printed without such a check.
+Consequently, these excerpts establish the actual implementation order, rather
+than a stronger two-sided commit protocol. In particular, the server's
+\texttt{226} cannot confirm that the client's disk write succeeded. A future
+revision could validate the final reply before committing a download and add
+an acknowledgment of receiver-side success.
+
+A same-directory \texttt{rename} publishes the final name atomically under the
+local filesystem's rename semantics and may replace an existing file. This
+avoids exposing a partially received file under the intended final name during
+normal operation. There is no \texttt{fsync}, so power-loss durability is not
+guaranteed; a process crash may leave a \texttt{.part} file.
+
+\FloatBarrier
+\section{Experimental Verification}
+\label{sec:experiments}
+\subsection{Setup and procedure}
+The results below record the supplied two-terminal experiment. Terminal~1 is
+the server node and Terminal~2 is the client node; both run as user
+\texttt{nhat} on \texttt{DESKTOP-JOM6VM1}. The server listens on port 2121 and the
+recorded client endpoint is \texttt{127.0.0.1:50552}, an ephemeral source port.
+The files remain in distinct working directories even though the host is shared.
+
+The supplied \texttt{Makefile} builds both programs with GCC using
+\texttt{-std=c11 -D\_DEFAULT\_SOURCE -Wall -Wextra -O2}.
+The following commands describe the setup. Run \texttt{make} and create the
+folders from \texttt{\textasciitilde/pw1} before starting the two sessions.
+The 31-byte text file includes its trailing newline.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=terminal,caption={Build and terminal commands. Lines beginning with \# identify the execution context.}]
+# Initial setup, from ~/pw1
+make
+mkdir -p server_dir client_dir
+
+# Terminal 1, from ~/pw1
+./server 2121 server_dir
+
+# Terminal 2, from ~/pw1
+dd if=/dev/urandom of=client_dir/sample.bin bs=1M count=10
+echo "Distributed Systems PW1 - USTH" > server_dir/server_note.txt
+cd client_dir && ../client localhost 2121
+\end{lstlisting}
+\end{minipage}\par
+
+Here \texttt{bs=1M count=10} creates $10\times 2^{20}=10\,485\,760$ bytes.
+A new \texttt{/dev/urandom} invocation creates different bytes and therefore a
+different digest; the digest below identifies the original recorded sample.
+The \texttt{dd} message reporting approximately 374\,MB/s measures local file
+generation, not network transfer speed. No TCP throughput measurement is claimed.
+
+\subsection{Observed interaction}
+The relevant client transcript is reproduced below. The same session completes
+both transfers, rejects the unavailable file, and then closes normally.
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=terminal,caption={Client-terminal observations from the supplied experiment.},label={lst:clientlog}]
+[+] Connected to localhost:2121
+ftp> STOR sample.bin
+< 150 Ready for data transfer
+[*] Uploading "sample.bin" (10485760 bytes)...
+< 226 Transfer complete
+ftp> RETR server_note.txt
+< 150 Ready for data transfer
+[*] Downloading "server_note.txt" (31 bytes)...
+< 226 Transfer complete
+ftp> RETR khong_ton_tai.pdf
+< 550 File not found or access error
+ftp> QUIT
+< 221 Goodbye
+[-] Disconnected.
+\end{lstlisting}
+\end{minipage}\par
+
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=terminal,caption={Corresponding server-terminal observations.},label={lst:serverlog}]
+[*] server listening on port 2121
+[+] client connected: 127.0.0.1:50552
+[STOR] receiving "sample.bin" (10485760 bytes)
+[STOR] "sample.bin" stored OK
+[RETR] sending "server_note.txt" (31 bytes)
+[RETR] "server_note.txt" sent OK
+[RETR] cannot open "khong_ton_tai.pdf": No such file or directory
+[*] client sent QUIT
+[-] client 127.0.0.1 disconnected
+\end{lstlisting}
+\end{minipage}\par
+
+
+\subsection{SHA-256 comparison and results}
+After disconnecting, the following commands were run from \texttt{client\_dir/}:
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=terminal]
+sha256sum sample.bin ../server_dir/sample.bin
+sha256sum server_note.txt ../server_dir/server_note.txt
+\end{lstlisting}
+\end{minipage}\par
+
+The complete 64-character digests are given on separate lines to preserve
+readability and permit copying. For each transfer, both listed paths produced
+the same digest.
+
+\textbf{Upload: \texttt{STOR sample.bin} --- 10\,485\,760 bytes.}
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=terminal,caption={Identical SHA-256 digest for the uploaded binary file.}]
+959da6de1b39f6499f368db7251da3e11701af5316978a9997c024da98a38f30
+Paths: sample.bin
+       ../server_dir/sample.bin
+\end{lstlisting}
+\end{minipage}\par
+
+
+\textbf{Download: \texttt{RETR server\_note.txt} --- 31 bytes.}
+\par\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[style=terminal,caption={Identical SHA-256 digest for the downloaded text file.}]
+70014c394118dcb1e274fcdd41dc9e13db5d3be7ab018f16e51dcd00ebfc2100
+Paths: server_note.txt
+       ../server_dir/server_note.txt
+\end{lstlisting}
+\end{minipage}\par
+
+
+\begin{table}[H]
+\centering\small
+\caption{Verification outcomes supported by the supplied observations.}
+\label{tab:results}
+\begin{tabularx}{\linewidth}{@{}L{32mm}YYL{13mm}@{}}
+\toprule
+Test & Observed behavior & Verification & Result \\
+\midrule
+Binary upload & \texttt{150}, then \texttt{226} & Matching size and SHA-256 & Pass \\
+Text download & \texttt{150}, then \texttt{226} & Matching size and SHA-256 & Pass \\
+Missing-file download & \texttt{550 File not found or access error} & No data phase; session accepts \texttt{QUIT} & Pass \\
+Session termination & \texttt{221 Goodbye} & Client exits; server logs disconnect & Pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The matching digests provide strong evidence that both destination files
+preserve the corresponding source bytes in this experiment. SHA-256 is checked
+externally by \texttt{sha256sum}; the application protocol does not transmit or
+validate a digest. The successful missing-file test also shows that a rejected
+request does not prevent the next command from being processed.
+
+These observations cover a large binary upload, a short text download, a missing
+file, and explicit termination. They do not establish behavior under injected
+packet loss, disk exhaustion, disconnects during transfer, malicious headers,
+or simultaneous client sessions. The source contains handling for several of
+these errors, but such paths were not exercised in the supplied transcript.
+
+\section{Conclusion and Work Distribution}
+\label{sec:conclusion}
+\subsection{Conclusions and limitations}
+The implementation meets the exercise's one-to-one TCP transfer objective with
+a compact shared protocol, a CLI client, and a sequential server. Fixed-size
+control headers and exact payload lengths define phase boundaries without
+reopening the connection. Exact-length I/O loops and temporary receiving files
+address partial socket operations and incomplete file publication. The observed
+upload, download, error response, and session closure follow the intended
+interaction, with matching SHA-256 values for both transferred files.
+
+The present scope is a trusted, local laboratory demonstration. It has no
+authentication, encryption, transfer resumption, timeout policy, or concurrent
+session handling. Besides stronger completion validation discussed in
+Section~\ref{sec:design}, useful extensions include receiver acknowledgments,
+optional in-protocol hashes, safer temporary-file creation, and tests on
+separate hosts. These are proposed improvements rather than measured features.
+
+\subsection{Individual responsibility}
+All work was performed by \studentname{} (Student ID: \sid), who owns 100\%
+of the project contribution. Table~\ref{tab:work} records the detailed task
+responsibilities completed by the sole contributor.
+
+\begin{table}[H]
+\centering\small
+\caption{Detailed individual work distribution (one contributor).}
+\label{tab:work}
+\begin{tabularx}{\linewidth}{@{}L{28mm}YL{35mm}@{}}
+\toprule
+Work item & Responsibility and deliverable & Contributor \\
+\midrule
+Requirements and protocol & Read the exercise and RFC 959; define commands, replies, byte order, and framing & \studentname{} (\sid) \\
+Shared helpers & Implement \texttt{protocol.h}: packed header, exact I/O, streaming, and name sanitization & \studentname{} (\sid) \\
+Server & Implement \texttt{server.c}: socket lifecycle, request dispatch, uploads, downloads, and cleanup & \studentname{} (\sid) \\
+Client & Implement \texttt{client.c}: CLI, aliases, connection setup, transfer handling, and local files & \studentname{} (\sid) \\
+Experiments & Operate both terminals; create sample files; record transfers, errors, and SHA-256 comparisons & \studentname{} (\sid) \\
+Documentation & Write this LaTeX report; draw both TikZ figures; select core code and interpret results & \studentname{} (\sid) \\
+\midrule
+\textbf{Total} & \textbf{100\% of the project, performed individually} & \studentname{} (\sid) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Roles of the two terminal windows, both operated by the same student.}
+\label{tab:terminals}
+\begin{tabularx}{\linewidth}{@{}L{22mm}L{31mm}Y@{}}
+\toprule
+Window & Logical node and directory & Role in the experiment \\
+\midrule
+Terminal 1 & Server; \texttt{server\_dir/} & Run \texttt{./server 2121 server\_dir}; accept the client; store \texttt{sample.bin}; serve \texttt{server\_note.txt}; return \texttt{550} and \texttt{221}. \\
+Terminal 2 & Client; \texttt{client\_dir/} & Run \texttt{../client localhost 2121}; issue \texttt{STOR}, \texttt{RETR}, and \texttt{QUIT}; compare source and destination SHA-256 values. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{thebibliography}{9}
+\bibitem{rfc959}
+J. Postel and J. Reynolds, \emph{File Transfer Protocol}, RFC 959,
+October 1985. Sections 2.3, 3, 4.1, and 4.2.
+\url{https://www.rfc-editor.org/rfc/rfc959.html}.
+
+\bibitem{slides}
+Tran Giang Son, \emph{Introduction to Distributed Systems},
+Practical Work 1: TCP File Transfer, slides 49--51 (PDF pages 67--69),
+USTH. Course handout: \texttt{2. intro.md.pdf}.
+
+\bibitem{source}
+\studentname, \emph{Practical Work 1 implementation and experimental evidence}:
+\texttt{protocol.h}, \texttt{server.c}, \texttt{client.c}, and \texttt{Makefile}
+in \texttt{pw1/}, together with the recorded server/client terminal transcripts
+and SHA-256 comparisons.
+\end{thebibliography}
+\end{document}

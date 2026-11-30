@@ -1,0 +1,3 @@
+# Observed in Ubuntu 26.04 libtirpc when service lookup fails.
+# This does not suppress leaks from application reply decoding.
+leak:clnt_tp_create_timed
