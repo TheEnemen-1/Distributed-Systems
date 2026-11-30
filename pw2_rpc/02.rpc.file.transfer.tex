@@ -106,7 +106,7 @@ Slide 33/58 of the communication lecture requires an RPC upgrade of the TCP file
 transfer system, together with service and organization figures, implementation
 excerpts, and a work breakdown in a report named
 \texttt{02.rpc.file.transfer.tex} \cite{slides}.
-The workspace retains \texttt{pw1/} for TCP and \texttt{pw2/} for RPC; this follows
+The workspace retains \texttt{pw1\_tcp/} for TCP and \texttt{pw2\_rpc/} for RPC; this follows
 the repository convention rather than the slide's suggested directory name
 \texttt{RPC}. This submission was completed individually.
 
@@ -546,12 +546,12 @@ The supplied session identifies user \texttt{nhat} and host
 interprocess RPC, not communication between separate physical machines.
 Build and run commands are:
 \begin{lstlisting}[style=terminal,caption={Reproducible Ubuntu/WSL setup and terminal commands.}]
-cd ~/DS/pw2
+cd ~/DS/pw2_rpc
 make
 sudo service rpcbind start
-# Terminal 1, from ~/DS/pw2:
+# Terminal 1, from ~/DS/pw2_rpc:
 ./rpc_server
-# Terminal 2, from ~/DS/pw2:
+# Terminal 2, from ~/DS/pw2_rpc:
 ./rpc_client localhost
 \end{lstlisting}
 
@@ -562,13 +562,13 @@ The 30-group test summary is supported separately by retained normal and
 instrumented execution logs and the current test driver.
 
 \begin{lstlisting}[style=terminal,caption={Supplied server-terminal transcript.}]
-nhat@DESKTOP-JOM6VM1:~/DS/pw2$ ./rpc_server
+nhat@DESKTOP-JOM6VM1:~/DS/pw2_rpc$ ./rpc_server
 [SERVER] Upload complete: sample_note.txt (60 bytes).
 [SERVER] Download complete: sample_binary.bin (262144 bytes).
 \end{lstlisting}
 
 \begin{lstlisting}[style=terminal,caption={Supplied client session.}]
-nhat@DESKTOP-JOM6VM1:~/DS/pw2$ ./rpc_client localhost
+nhat@DESKTOP-JOM6VM1:~/DS/pw2_rpc$ ./rpc_client localhost
 Connected to RPC server at localhost over TCP (service version 2).
 Available commands:
   STOR <filename>  Upload from client_dir/ (alias: PUT).
@@ -587,10 +587,10 @@ Goodbye.
 \end{lstlisting}
 
 \begin{lstlisting}[style=terminal,caption={Supplied MD5 verification, with both command outputs unchanged.}]
-nhat@DESKTOP-JOM6VM1:~/DS/pw2$ md5sum client_dir/sample_note.txt server_dir/sample_note.txt
+nhat@DESKTOP-JOM6VM1:~/DS/pw2_rpc$ md5sum client_dir/sample_note.txt server_dir/sample_note.txt
 71cca7385ab3c0f6277c3a0480b3581d  client_dir/sample_note.txt
 71cca7385ab3c0f6277c3a0480b3581d  server_dir/sample_note.txt
-nhat@DESKTOP-JOM6VM1:~/DS/pw2$ md5sum server_dir/sample_binary.bin client_dir/sample_binary.bin
+nhat@DESKTOP-JOM6VM1:~/DS/pw2_rpc$ md5sum server_dir/sample_binary.bin client_dir/sample_binary.bin
 470b3c9dc8c994ac91b3c3aa4f0a884f  server_dir/sample_binary.bin
 470b3c9dc8c994ac91b3c3aa4f0a884f  client_dir/sample_binary.bin
 \end{lstlisting}
@@ -617,7 +617,7 @@ The server's download-completion log describes successful server reading;
 it does not acknowledge successful client disk publication.
 
 \subsection{Automated test suite}
-From \texttt{pw2/}, \texttt{bash tests/run\_tests.sh} performs
+From \texttt{pw2\_rpc/}, \texttt{bash tests/run\_tests.sh} performs
 \texttt{make clean}, a parallel build, and the Python test driver.
 The driver starts isolated server/client working directories, uses generated
 stubs through the real CLI, and sends independent TCP/XDR probes that bypass
@@ -662,7 +662,7 @@ is therefore 29. Scripts refuse an already registered version-2 service and
 retain results under the ignored \texttt{.test-runs/} directory.
 
 \begin{lstlisting}[style=terminal,caption={Automated and instrumented verification commands.}]
-cd ~/DS/pw2
+cd ~/DS/pw2_rpc
 sudo service rpcbind start
 bash tests/run_tests.sh
 # Expected successful non-root summary:
@@ -700,24 +700,24 @@ not separate contributors.
 \begin{table}[H]
 \centering\small
 \caption{Individual engineering and reporting responsibilities.}
-\begin{tabularx}{\linewidth}{@{}L{43mm}YL{23mm}@{}}
+\begin{tabularx}{\linewidth}{@{}L{43mm}Y@{}}
 \toprule
-Task & Responsibility and deliverable & Contributor \\
+Task & Responsibility and deliverable \\
 \midrule
 System analysis and PW1 review & Compare CLI behavior, framing, directory
-conventions, and transfer guarantees; preserve PW1 unchanged & \studentname \\
+conventions, and transfer guarantees; preserve PW1 unchanged \\
 RPC/XDR interface design & Define bounded types, program/version identifiers,
-statuses, and the two chunk procedures & \studentname \\
+statuses, and the two chunk procedures \\
 Server and security implementation & Validate requests, anchor file access,
-check I/O, stage uploads, and publish completed files & \studentname \\
+check I/O, stage uploads, and publish completed files \\
 Client CLI and chunking logic & Implement aliases, offset/EOF handling,
-download publication, and RPC result ownership & \studentname \\
+download publication, and RPC result ownership \\
 Automated testing and sanitizer verification & Exercise boundary sizes,
-checksums, malformed calls, injected faults, and instrumented builds & \studentname \\
+checksums, malformed calls, injected faults, and instrumented builds \\
 LaTeX technical report & Prepare source-grounded descriptions, vector figures,
-selected code, experiment interpretation, and references & \studentname \\
+selected code, experiment interpretation, and references \\
 \midrule
-\textbf{Total} & \textbf{100\% of the submitted practical work} & \studentname \\
+\textbf{Total} & \textbf{100\% of the submitted practical work --- \studentname{} (\sid)} \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -751,7 +751,7 @@ Google, \emph{Protocol Buffers Documentation}.
 
 \bibitem{source}
 \studentname, \emph{Distributed Systems Practical Works 1 \& 2},
-author's source code repository, \texttt{pw1/} and \texttt{pw2/}.
+author's source code repository, \texttt{pw1\_tcp/} and \texttt{pw2\_rpc/}.
 \url{https://github.com/TheEnemen-1/Distributed-Systems}.
 \end{thebibliography}
 \end{document}

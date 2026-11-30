@@ -9,14 +9,14 @@ developed on Ubuntu/WSL.
 DS/
 ├── README.md
 ├── .gitignore
-├── pw1/                      # TCP Socket File Transfer
+├── pw1_tcp/                      # TCP Socket File Transfer
 │   ├── client.c
 │   ├── server.c
 │   ├── protocol.h
 │   ├── Makefile
 │   ├── 01.tcp.file.transfer.tex
 │   └── 01.tcp.file.transfer.pdf
-└── pw2/                      # SunRPC / ONC RPC File Transfer
+└── pw2_rpc/                      # SunRPC / ONC RPC File Transfer
     ├── client.c
     ├── server.c
     ├── file_utils.h
@@ -45,21 +45,21 @@ Run all commands below from `~/DS` unless otherwise indicated.
 Build:
 
 ```bash
-cd ~/DS/pw1
+cd ~/DS/pw1_tcp
 make
 ```
 
 Start the server in terminal 1:
 
 ```bash
-cd ~/DS/pw1
+cd ~/DS/pw1_tcp
 ./server 2121 server_dir
 ```
 
 Start the client in terminal 2. Its working directory holds local transfer files:
 
 ```bash
-cd ~/DS/pw1
+cd ~/DS/pw1_tcp
 mkdir -p client_dir
 printf 'Distributed Systems: TCP file transfer.\n' > client_dir/sample.txt
 cd client_dir
@@ -74,7 +74,7 @@ RETR sample.txt
 QUIT
 ```
 
-Verify the copies from `~/DS/pw1`:
+Verify the copies from `~/DS/pw1_tcp`:
 
 ```bash
 md5sum client_dir/sample.txt server_dir/sample.txt
@@ -88,7 +88,7 @@ experimental results.
 Build and start the RPC registry:
 
 ```bash
-cd ~/DS/pw2
+cd ~/DS/pw2_rpc
 make
 sudo service rpcbind start
 ```
@@ -96,14 +96,14 @@ sudo service rpcbind start
 Start the server in terminal 1:
 
 ```bash
-cd ~/DS/pw2
+cd ~/DS/pw2_rpc
 ./rpc_server
 ```
 
 Start the client in terminal 2:
 
 ```bash
-cd ~/DS/pw2
+cd ~/DS/pw2_rpc
 ./rpc_client localhost
 ```
 
@@ -121,7 +121,7 @@ Run only one server instance for that program/version.
 Stop a manually started version-2 server before running the tests:
 
 ```bash
-cd ~/DS/pw2
+cd ~/DS/pw2_rpc
 sudo service rpcbind start
 bash tests/run_tests.sh
 ```
@@ -137,7 +137,7 @@ For a compact English transcript suitable for screenshots:
 bash tests/demo.sh
 ```
 
-Both scripts isolate their runtime files under `pw2/.test-runs/`.
+Both scripts isolate their runtime files under `pw2_rpc/.test-runs/`.
 
 Optional AddressSanitizer and UndefinedBehaviorSanitizer checks:
 
@@ -155,8 +155,8 @@ RPC reply allocations remain checked.
 
 ```bash
 cd ~/DS
-make -C pw1 clean
-make -C pw2 clean
+make -C pw1_tcp clean
+make -C pw2_rpc clean
 ```
 
 PW2's next build regenerates `filetransfer.h`, `filetransfer_clnt.c`,

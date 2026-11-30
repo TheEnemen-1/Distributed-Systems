@@ -1,16 +1,16 @@
 # Compiled executables and object files
 *.o
 *.out
-/pw1/server
-/pw1/client
-/pw2/rpc_server
-/pw2/rpc_client
+/pw1_tcp/server
+/pw1_tcp/client
+/pw2_rpc/rpc_server
+/pw2_rpc/rpc_client
 
-# rpcgen outputs: regenerate from pw2/filetransfer.x
-/pw2/filetransfer.h
-/pw2/filetransfer_clnt.c
-/pw2/filetransfer_svc.c
-/pw2/filetransfer_xdr.c
+# rpcgen outputs: regenerate from pw2_rpc/filetransfer.x
+/pw2_rpc/filetransfer.h
+/pw2_rpc/filetransfer_clnt.c
+/pw2_rpc/filetransfer_svc.c
+/pw2_rpc/filetransfer_xdr.c
 
 # Runtime storage and temporary tests
 client_dir/
