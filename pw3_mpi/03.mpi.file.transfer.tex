@@ -1,0 +1,535 @@
+% !TeX program = pdflatex
+% Standalone report: no external image, source-code, or bibliography files.
+% Compile twice: pdflatex -interaction=nonstopmode -halt-on-error 03.mpi.file.transfer.tex
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm,headheight=14pt]{geometry}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\fi
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{booktabs,array,tabularx}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{needspace}
+\usepackage{caption}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+\definecolor{ink}{HTML}{19334A}
+\definecolor{accent}{HTML}{246B8E}
+\definecolor{lightblue}{HTML}{EDF4F8}
+\definecolor{codebg}{HTML}{F7F8FA}
+\definecolor{codecomment}{HTML}{45674C}
+\newcommand{\studentname}{Nguy\~{\^e}n Minh Nh\d{\^a}t}
+\newcommand{\sid}{2410757}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+\captionsetup{font=small,labelfont=bf}
+\lstdefinestyle{source}{
+  language=C,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{codecomment},
+  stringstyle=\color{ink},
+  numbers=none,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  showspaces=false,
+  showtabs=false,
+  breaklines=true,
+  breakatwhitespace=false,
+  upquote=true,
+  tabsize=4,
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{black!20},
+  backgroundcolor=\color{codebg},
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=8pt,
+  belowskip=8pt,
+  captionpos=b
+}
+\lstdefinestyle{terminal}{style=source,language={},basicstyle=\ttfamily\footnotesize}
+\lstset{style=source,numbers=none}
+\hypersetup{
+  pdftitle={Distributed Systems - Practical Work 3: Message Passing Interface (MPI) File Transfer System},
+  pdfauthor={Nguyen Minh Nhat (2410757)},
+  pdfsubject={Open MPI protocol, C implementation, and regression verification}
+}
+\title{\vspace{-14mm}\textbf{Distributed Systems --- Practical Work 3}\\[4pt]
+  \Large Message Passing Interface (MPI) File Transfer System\\[4pt]\large Technical Report}
+\author{\studentname\\Student ID: \sid\\
+  \small University of Science and Technology of Hanoi (USTH)}
+\date{Individual submission --- 100\% of the work}
+
+\begin{document}
+\maketitle
+\vspace{-5mm}
+\begin{abstract}
+This practical work implements binary-safe upload and download in C using
+Open MPI. A single program assigns rank~0 to an event-driven file server and
+all other ranks to clients. Messages carry requests, 32,768-byte data chunks,
+completion status, and download credits. Per-client state and private staging
+files allow transfers to interleave while publishing only completed outputs.
+The implementation supports command-line transfers and a self-contained demo.
+All 29 automated regression groups pass, covering checksums, boundary sizes,
+concurrent clients, invalid requests, and injected file-I/O failures. Verification
+uses local Ubuntu/WSL processes; it establishes neither multi-host performance
+nor recovery after process failure.
+\end{abstract}
+
+\section{Choice of MPI Implementation}
+\subsection{Objective and selection}
+Practical Work~3, slide~58/58 of \emph{3. Communication in Distributed Systems},
+requires upgrading the TCP file transfer system to MPI \cite{slides}.
+The implementation resides in \texttt{pw3\_mpi/}; the completed TCP and RPC
+projects remain unchanged. Upload commands are \texttt{STOR}/\texttt{PUT}, and
+download commands are \texttt{RETR}/\texttt{GET}. These are application command
+names rather than an implementation of the FTP protocol.
+
+Open MPI was selected as an open-source implementation of the MPI standard
+with C bindings \cite{openmpi,mpi40}. On Ubuntu, \texttt{openmpi-bin} supplies
+the runtime tools and \texttt{libopenmpi-dev} supplies development support.
+The \texttt{mpicc} wrapper invokes the underlying C compiler with the required
+MPI include and link options. The equivalent \texttt{mpirun} and
+\texttt{mpiexec} launchers create the cooperating processes \cite{quickstart}.
+No generated IDL, stubs, socket descriptors, or application-level port discovery
+are required.
+
+\subsection{Communication abstraction}
+PW1 manually frames a TCP byte stream; PW2 introduces ONC RPC procedures and
+XDR-generated code. MPI instead provides bounded messages identified by a
+communicator, source rank, and integer tag. Datatypes describe message contents;
+\texttt{MPI\_Get\_count} obtains the received length. The application still defines
+its own request, completion, and error semantics.
+
+Open MPI can use shared memory within a node, TCP between nodes, and supported
+InfiniBand transports when configured with the appropriate components
+\cite{networks}. This selection is below the application API. The regression
+suite deliberately forces local TCP with a 1024-byte eager limit, smaller than
+a full data chunk. Consequently, successful chunk transfers do not depend on
+buffering an entire chunk before a matching receive. No transport-speed
+comparison is claimed.
+
+\newpage
+\section{MPI Service Design}
+\subsection{Process roles and session lifetime}
+All processes execute \texttt{mpi\_file\_transfer.c} in \texttt{MPI\_COMM\_WORLD}.
+\texttt{MPI\_Comm\_size} determines the number of ranks and
+\texttt{MPI\_Comm\_rank} selects the role. Rank~0 runs \texttt{run\_server};
+ranks $1,\ldots,P-1$ execute a client operation. The server remains active
+until each client sends \texttt{TAG\_QUIT}; it is persistent within one MPI job,
+not a separate daemon accepting later jobs.
+
+With two CLI arguments, every client runs the same command and basename.
+With no arguments, \texttt{run\_demo} generates four rank-specific files and
+uploads and downloads each one. Names follow
+\texttt{demo\_rank\_<rank>\_case\_<index>.bin}. Thus ranks~1--3 all perform
+real transfers in a four-process demo. A launch with fewer than two ranks,
+incorrect argument count, unknown command, or failed operation returns a
+nonzero result.
+
+\subsection{Message contract and constants}
+Table~\ref{tab:protocol} uses the identifiers in the current source. Requests
+are NUL-terminated filename bytes; file payloads are never interpreted as strings.
+\begin{table}[H]
+\centering\small
+\caption{Implemented message tags, directions, and payloads.}
+\label{tab:protocol}
+\begin{tabularx}{\linewidth}{@{}L{31mm}L{9mm}lY@{}}
+\toprule
+Tag & Value & Direction & Payload and meaning \\
+\midrule
+\texttt{TAG\_STOR} & 1 & Client $\to$ server & Filename, \texttt{MPI\_BYTE}; request upload \\
+\texttt{TAG\_RETR} & 2 & Client $\to$ server & Filename, \texttt{MPI\_BYTE}; request download \\
+\texttt{TAG\_DATA} & 3 & Either & At most 32\,768 \texttt{MPI\_BYTE} elements \\
+\texttt{TAG\_EOF} & 4 & Either & Native C \texttt{int} status sent as \texttt{sizeof(int)} bytes \\
+\texttt{TAG\_STATUS} & 5 & Server $\to$ client & One \texttt{MPI\_INT}: readiness or upload completion \\
+\texttt{TAG\_QUIT} & 6 & Client $\to$ server & Zero-byte session termination \\
+\texttt{TAG\_NEXT} & 7 & Client $\to$ server & Zero-byte credit for one download response \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\texttt{STATUS\_OK = 0}, \texttt{STATUS\_BAD\_NAME = -1}, and
+\texttt{STATUS\_IO = -2} are the complete application status set. Missing files
+use \texttt{STATUS\_IO}; there is no separate not-found code.
+\texttt{CHUNK\_SIZE = 32768}, \texttt{MAX\_FILENAME = 256}, and
+\texttt{PATH\_SIZE = 512}. At most 255 filename bytes plus the terminator cross
+the request interface. The code uses \texttt{MPI\_BYTE} and \texttt{MPI\_INT};
+\texttt{MPI\_CHAR} is not used.
+
+An EOF marker always carries a status, including for an empty file. Because
+that status is a native integer copied as bytes, this protocol assumes compatible
+integer representations across ranks. Unlike an \texttt{MPI\_INT} message,
+this particular field receives no MPI datatype conversion.
+
+\newpage
+\subsection{Upload, download, and orderly termination}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Latex,
+  endp/.style={draw=ink,fill=lightblue,rounded corners=2pt,
+    minimum width=18mm,minimum height=9mm,align=center,font=\small\bfseries},
+  msg/.style={->,semithick,draw=ink},
+  lab/.style={font=\scriptsize,align=center,fill=white,inner sep=2pt},
+  act/.style={lab,text width=44mm}]
+\node[lab,text=accent] at (3.35,0.6) {\textbf{STOR / PUT}};
+\node[lab,text=accent] at (10.85,0.6) {\textbf{RETR / GET}};
+\node[endp] (uc) at (0.6,0) {Client};
+\node[endp] (us) at (6.1,0) {Rank 0};
+\node[endp] (dc) at (8.1,0) {Client};
+\node[endp] (ds) at (13.6,0) {Rank 0};
+\foreach \x in {0.6,6.1,8.1,13.6}
+  \draw[dashed,black!35] (\x,-0.5) -- (\x,-9.15);
+\draw[msg] (0.6,-1) -- node[lab,above]{\texttt{TAG\_STOR}: basename} (6.1,-1);
+\node[act] at (3.35,-1.65) {Server creates a private stage};
+\draw[msg] (6.1,-2.25) -- node[lab,above]{\texttt{TAG\_STATUS}: ready / error} (0.6,-2.25);
+\draw[msg] (0.6,-3.1) -- node[lab,above]{\texttt{TAG\_DATA}: \texttt{MPI\_BYTE} chunk} (6.1,-3.1);
+\node[act,text=accent] at (3.35,-3.65) {Repeat for each nonempty chunk};
+\node[act] at (3.35,-4.35) {Client checks source read and close};
+\draw[msg] (0.6,-5.15) -- node[lab,above]{\texttt{TAG\_EOF}: source status} (6.1,-5.15);
+\node[act] at (3.35,-5.95) {Server checks output close;\\success: atomic \texttt{rename()}};
+\draw[msg] (6.1,-6.85) -- node[lab,above]{\texttt{TAG\_STATUS}: committed / error} (0.6,-6.85);
+\draw[msg] (0.6,-8.35) -- node[lab,above]{\texttt{TAG\_QUIT}} (6.1,-8.35);
+\draw[msg] (8.1,-1) -- node[lab,above]{\texttt{TAG\_RETR}: basename} (13.6,-1);
+\node[act] at (10.85,-1.65) {Server opens a regular source file};
+\draw[msg] (13.6,-2.25) -- node[lab,above]{\texttt{TAG\_STATUS}: ready / error} (8.1,-2.25);
+\node[act] at (10.85,-2.85) {Client creates a private stage};
+\draw[msg] (8.1,-3.6) -- node[lab,above]{\texttt{TAG\_NEXT}: one credit} (13.6,-3.6);
+\draw[msg] (13.6,-4.4) -- node[lab,above]{\texttt{TAG\_DATA}: \texttt{MPI\_BYTE} chunk} (8.1,-4.4);
+\node[act,text=accent] at (10.85,-5.05) {Repeat credit / chunk exchanges};
+\draw[msg] (8.1,-5.8) -- node[lab,above]{\texttt{TAG\_NEXT}} (13.6,-5.8);
+\draw[msg] (13.6,-6.6) -- node[lab,above]{\texttt{TAG\_EOF}: source status} (8.1,-6.6);
+\node[act] at (10.85,-7.35) {Client checks output close;\\success: atomic \texttt{rename()}};
+\draw[msg] (8.1,-8.35) -- node[lab,above]{\texttt{TAG\_QUIT}} (13.6,-8.35);
+\node[draw=ink,fill=lightblue,rounded corners=2pt,text width=139mm,
+      align=center,font=\small,minimum height=13mm] at (7.1,-9.8)
+  {After all clients quit: \texttt{MPI\_Allreduce} of exit status\\
+   $\longrightarrow$ \texttt{MPI\_Barrier} $\longrightarrow$ \texttt{MPI\_Finalize}};
+\end{tikzpicture}
+\caption{Successful transfer sequences. Error responses stop request setup;
+stream errors are carried by EOF status. In demo mode a client completes all
+four upload/download pairs before sending its single QUIT.}
+\label{fig:sequence}
+\end{figure}
+
+\texttt{client\_stor} waits for a final server acknowledgement after EOF, so
+upload success includes server-side publication. For a download,
+\texttt{client\_retr} determines publication success locally; the server receives
+no separate acknowledgement of the client's rename.
+The final barrier coordinates job termination only. It neither commits files
+nor repairs failed operations.
+
+\newpage
+\section{System Organization}
+\subsection{Layered architecture and concurrent state}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[>=Latex,
+  box/.style={draw=ink,fill=lightblue,rounded corners=2pt,
+    text width=57mm,minimum height=14mm,align=center,font=\small},
+  wide/.style={box,text width=138mm,minimum height=13mm},
+  flow/.style={<->,semithick,draw=ink},
+  note/.style={font=\scriptsize,align=center,fill=white}]
+\node[box] (client) at (0,0) {\textbf{Application: ranks 1--N}\\CLI or rank-specific demo};
+\node[box] (server) at (8,0) {\textbf{Application: rank 0}\\\texttt{run\_server} event loop};
+\draw[flow] (client) -- node[note,above]{tagged\\messages} (server);
+\node[box] (local) at (0,-1.9) {\texttt{client\_dir/}\\private \texttt{.mpi-XXXXXX.part} stages};
+\node[box] (state) at (8,-1.9) {\texttt{Transfer clients[rank]}\\file, mode, error, final and staging paths};
+\draw[flow] (client) -- (local);
+\draw[flow] (server) -- (state);
+\node[wide] (api) at (4,-3.9) {\textbf{Open MPI API layer}\\
+\texttt{MPI\_Send / MPI\_Recv / MPI\_Get\_count} in \texttt{MPI\_COMM\_WORLD}};
+\draw[flow] (client.west) -- ++(-0.5,0) |- (api.west);
+\draw[flow] (server.east) -- ++(0.5,0) |- (api.east);
+\node[wide] (os) at (4,-5.65) {\textbf{OS and communication backends}\\
+Shared memory within a node; TCP or supported network transports between nodes};
+\draw[flow] (api) -- (os);
+\node[note,text width=137mm] at (4,-6.85)
+  {Rank 0 stores completed files in \texttt{server\_dir/}; each active upload owns
+   a distinct stage. The regression suite selects local TCP explicitly.};
+\end{tikzpicture}
+\caption{Application organization and MPI abstraction layers. Concurrent
+sessions are interleaved at message boundaries by one server thread.}
+\label{fig:architecture}
+\end{figure}
+
+\texttt{run\_server} allocates one \texttt{Transfer} record per rank. Its receive
+uses \texttt{MPI\_ANY\_SOURCE} and \texttt{MPI\_ANY\_TAG}, then dispatches by
+source and tag. Each record owns its file stream and paths. One reusable
+32,768-byte server buffer is safe because receive, file I/O, and blocking send
+finish before the next event reuses it. Download credits bound each response
+to one chunk, allowing other clients to progress between responses. This is
+interleaving, not simultaneous disk I/O or a fairness guarantee.
+
+\subsection{Files, publication, and path checks}
+\texttt{Makefile} builds \texttt{mpi\_ft}; \texttt{mpi\_file\_transfer.c} contains
+both roles. \texttt{tests/run\_tests.sh} builds isolated copies and invokes
+\texttt{test\_mpi.py}; \texttt{io\_faults.c} and \texttt{protocol\_peer.c} supply
+fault injection and an independent request generator.
+
+\texttt{ensure\_dir} creates and validates runtime directories.
+\texttt{open\_staging} uses \texttt{mkstemps} to create unique stages in the
+destination directory; names are random, not literal rank suffixes.
+\texttt{finish\_output} checks close and rename, removing failed stages.
+Concurrent writers therefore cannot share a stage. Completed writes to the
+same basename use last-successful-rename semantics; they do not provide conflict
+detection. \texttt{valid\_name} rejects traversal and separators on both sides,
+and \texttt{open\_input} rejects symlinks and nonregular inputs before opening.
+
+\newpage
+\section{File Transfer Implementation and Verification}
+\subsection{MPI lifecycle and role selection}
+Listing~\ref{lst:main} preserves the lifecycle and branching structure of
+\texttt{main}; usage output and the central client command-dispatch block are
+explicitly elided. Client dispatch selects \texttt{run\_demo}, \texttt{client\_stor}, or
+\texttt{client\_retr}, records errors, and sends one \texttt{TAG\_QUIT}.
+\begin{lstlisting}[caption={Selected main() lines; usage output and client dispatch are omitted.},label={lst:main}]
+int main(int argc, char **argv) {
+    if (MPI_Init(&argc, &argv) != MPI_SUCCESS) return EXIT_FAILURE;
+    int size, rank;
+    mpi_check(MPI_Comm_size(MPI_COMM_WORLD, &size));
+    mpi_check(MPI_Comm_rank(MPI_COMM_WORLD, &rank));
+    int result = 0;
+    if (size < 2) {
+        /* ... usage output omitted ... */
+        result = 1;
+    } else if (rank == 0) {
+        run_server(size);
+    } else {
+        /* ... client command dispatch and TAG_QUIT omitted ... */
+    }
+    int global_result;
+    mpi_check(MPI_Allreduce(&result, &global_result, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD));
+    mpi_check(MPI_Barrier(MPI_COMM_WORLD));
+    mpi_check(MPI_Finalize());
+    return global_result;
+}
+\end{lstlisting}
+
+\texttt{MPI\_Allreduce} with \texttt{MPI\_MAX} propagates any client failure to
+every rank's exit code. File-I/O failures follow the protocol to completion.
+MPI transport failures and invalid protocol states instead abort the communicator;
+\texttt{mpi\_check} checks MPI return values, while Open MPI's default fatal
+error handler may terminate the job before such a check returns.
+
+\subsection{Filename validation}
+The current helper is \texttt{valid\_name}, reproduced in full below. It accepts
+one basename rather than extracting the last component of an arbitrary path.
+The server additionally checks request length, the final NUL, and absence of
+embedded NULs before invoking it.
+\begin{lstlisting}[caption={The exact basename-validation helper.}]
+static int valid_name(const char *name) {
+    return name && name[0] && strlen(name) < MAX_FILENAME &&
+           strcmp(name, ".") && !strstr(name, "..") &&
+           !strchr(name, '/') && !strchr(name, '\\');
+}
+\end{lstlisting}
+
+A substring containing two dots is rejected even when it would be a harmless
+basename. Spaces are accepted; there is no printable-ASCII restriction.
+The validation prevents pathname traversal through the request interface, but
+the separate \texttt{lstat}/\texttt{fopen} sequence is not race-free against an
+attacker concurrently changing local storage.
+
+\newpage
+\subsection{Chunk streaming and error propagation}
+The upload sender reads bounded chunks until \texttt{fread} returns zero.
+The following contiguous excerpt is from \texttt{client\_stor}, after readiness
+has been acknowledged. A failed source read or close is transmitted before the
+server decides whether to publish the stage.
+\begin{lstlisting}[caption={Upload streaming and final server confirmation.}]
+    unsigned char buffer[CHUNK_SIZE];
+    size_t length;
+    while ((length = fread(buffer, 1, sizeof(buffer), file)) > 0)
+        mpi_check(MPI_Send(buffer, (int)length, MPI_BYTE, 0, TAG_DATA, MPI_COMM_WORLD));
+    int status = ferror(file) ? STATUS_IO : STATUS_OK;
+    if (fclose(file) != 0) status = STATUS_IO;
+    send_end(0, status);
+    status = receive_status();
+\end{lstlisting}
+
+For downloads, each credit is followed by exactly one data or EOF response.
+This excerpt from \texttt{client\_retr} shows receive counts, EOF validation,
+and checked writes. Invalid response tags abort the job.
+\begin{lstlisting}[caption={Download receive loop from client\_retr.}]
+    for (;;) {
+        MPI_Status message;
+        int count;
+        mpi_check(MPI_Send(NULL, 0, MPI_BYTE, 0, TAG_NEXT, MPI_COMM_WORLD));
+        mpi_check(MPI_Recv(buffer, sizeof(buffer), MPI_BYTE, 0, MPI_ANY_TAG,
+                           MPI_COMM_WORLD, &message));
+        mpi_check(MPI_Get_count(&message, MPI_BYTE, &count));
+        if (message.MPI_TAG == TAG_EOF) {
+            if (end_status(buffer, count) != STATUS_OK) transfer.error = 1;
+            break;
+        }
+        if (message.MPI_TAG != TAG_DATA) {
+            MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+            exit(EXIT_FAILURE);
+        }
+        /* Drain the stream even after local I/O failure so the server can finish. */
+        if (!transfer.error &&
+            fwrite(buffer, 1, (size_t)count, transfer.file) != (size_t)count)
+            transfer.error = 1;
+    }
+\end{lstlisting}
+
+Even if staging creation or a later write fails, the client continues sending
+credits and receiving until EOF. This prevents a local disk failure from leaving
+the server blocked in a send. \texttt{finish\_output} then discards the stage
+and preserves the old destination. Server upload writes use the same deferred-error
+principle: consume the stream, close, then return failure without publication.
+
+For a stable file of size $N$ and $C=32768$, the number of nonempty data messages
+is $\lceil N/C\rceil$, with zero for $N=0$. Every stream has one additional EOF
+message. Downloads require $\lceil N/C\rceil+1$ credits. A full final chunk is
+therefore followed by a separate EOF response, avoiding ambiguity at exact
+chunk boundaries.
+
+\newpage
+\subsection{Regression evidence and boundary cases}
+The standard build, \texttt{mpicc -Wall -Wextra -O2}, and the isolated test build,
+\texttt{mpicc -std=c11 -Wall -Wextra -Werror -O2}, compile without warnings.
+\texttt{bash tests/run\_tests.sh} reports \textbf{29/29 passing regression groups}.
+Groups contain multiple launches and assertions; this count does not mean only
+29 file transfers. The suite verifies sizes and calls \texttt{md5sum}; expected
+MD5 values are calculated independently from the known payload bytes.
+
+\begin{table}[H]
+\centering\small
+\caption{Actual generated inputs and integrity checks.}
+\begin{tabularx}{\linewidth}{@{}L{37mm}L{24mm}Y@{}}
+\toprule
+Input & Size (bytes) & Verification \\
+\midrule
+Empty CLI payload & 0 & STOR/RETR; size and MD5 \\
+ASCII CLI payload & 31 & \texttt{MPI file transfer: ASCII text.} plus newline; round trip \\
+Exact-chunk random payload & 32\,768 & One full data chunk; separate EOF; round trip \\
+Multi-chunk random payload & 262\,267 & Eight full chunks and 123 bytes; round trip \\
+Rank-specific demo cases & 0; 49; 32\,768; 262\,267 & Deterministic binary data; all sizes and MD5 values checked at 2, 3, and 4 ranks \\
+Shared-name random payload & 327\,697 & Three clients upload or download the same basename \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+CLI boundary cases use the basename \texttt{payload.bin}. Demo inputs use
+rank-specific names and deterministic byte patterns. Before each CLI download,
+the local destination is replaced by a larger stale file; the subsequent size
+and checksum checks verify complete replacement.
+
+\begin{table}[H]
+\centering\small
+\caption{Complete accounting of the 29 automated regression groups.}
+\begin{tabularx}{\linewidth}{@{}L{15mm}YL{16mm}@{}}
+\toprule
+Groups & Coverage & Result \\
+\midrule
+1--4 & Four STOR/RETR boundary round trips, with size and MD5 checks & Pass \\
+5 & PUT/GET aliases; larger destination replaced by smaller data in both directions & Pass \\
+6--8 & Self-contained demo with one, two, and three active clients & Pass \\
+9--10 & Three-client STOR and RETR using one shared filename & Pass \\
+11--15 & Missing remote/local file, invalid command, missing and excess arguments & Pass \\
+16--17 & Both commands reject traversal, slash/backslash paths, dot names, empty and overlong names & Pass \\
+18 & Single-rank launch rejected & Pass \\
+19--22 & Download staging-open, write, close, and rename faults & Pass \\
+23--26 & Upload server staging-open, write, close, and rename faults & Pass \\
+27 & Independent MPI peer: server path checks, embedded NUL, missing terminator & Pass \\
+28--29 & Client upload-source and server download-source read faults & Pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\texttt{io\_faults.c} uses a test-only preload library to fail selected operations
+in MPI ranks. Fault cases require a nonzero exit, preservation of the original
+destination, and absence of \texttt{.part} files. \texttt{protocol\_peer.c}
+compiles the production server with a separate request-generating client,
+bypassing normal client validation. Launches have a 30-second timeout and
+process-group cleanup to detect hangs.
+
+\newpage
+\subsection{Reproduction and limits of the results}
+Run the following from the repository root on Ubuntu/WSL. Runtime commands
+create the storage directories automatically; a CLI upload requires its source
+file to exist under \texttt{client\_dir/}.
+\begin{lstlisting}[style=terminal,caption={Build, demonstration, CLI, and regression commands.}]
+cd pw3_mpi
+make
+mpirun -np 2 ./mpi_ft
+mpirun --oversubscribe -np 4 ./mpi_ft
+mpirun -np 2 ./mpi_ft STOR demo_rank_1_case_1.bin
+mpirun -np 2 ./mpi_ft GET demo_rank_1_case_1.bin
+bash tests/run_tests.sh
+# All 29 regression checks passed (100%).
+make clean
+\end{lstlisting}
+
+The runner builds under \texttt{.test-runs/} and removes its run directory through
+an exit trap, removing the parent when empty. \texttt{make clean} removes binaries
+and objects but preserves user storage. Git ignores runtime and test artifacts.
+
+Verification uses local TCP loopback. Multi-host use requires appropriate launch
+configuration, an accessible executable, and storage relative to each rank's
+working directory. No throughput, latency, InfiniBand, or scaling result was
+measured. Same-name writer tests use identical content and do not establish
+deterministic ordering for conflicting contents.
+
+The program assumes trusted ranks and locally controlled storage. It provides
+no authentication, encryption, resumable transfers, or process-failure recovery.
+Job aborts or external termination can leave stages; cleanup is verified for
+handled I/O failures. Atomic same-directory rename prevents stale trailing
+bytes and exposes complete outputs during normal execution, but the absence of
+\texttt{fsync} prevents a power-loss durability claim. MD5 is an external
+accidental-corruption check, not cryptographic authentication.
+
+\section{Work Breakdown: Individual Contribution}
+This practical work was completed individually by \studentname{}
+(Student ID: \sid), accounting for 100\% of the submission.
+\begin{itemize}[leftmargin=*,nosep]
+\item Designed the tagged MPI protocol, download credits, and per-client state.
+\item Implemented C server/client roles, binary chunking, validation, and staged publication.
+\item Developed the regression suite, checksum checks, independent peer, and I/O fault injection.
+\item Prepared this LaTeX report, source excerpts, architecture figures, and verification analysis.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\small\setlength{\itemsep}{2pt}\setlength{\parskip}{0pt}
+\bibitem{slides}
+Tran Giang Son, \emph{3. Communication in Distributed Systems}, USTH course
+lecture, Practical Work~3: MPI File Transfer, slide~58/58, course handout.
+\bibitem{openmpi}
+The Open MPI Project, \emph{Open MPI: Open Source High Performance Computing}.
+\url{https://www.open-mpi.org/}.
+\bibitem{quickstart}
+The Open MPI Project, \emph{Quick Start}, including building and launching MPI
+applications. \url{https://docs.open-mpi.org/en/main/quickstart.html}.
+\bibitem{mpi40}
+Message Passing Interface Forum, \emph{MPI: A Message-Passing Interface Standard},
+Version~4.0, June~9, 2021.
+\url{https://www.mpi-forum.org/docs/mpi-4.0/mpi40-report.pdf}.
+\bibitem{networks}
+The Open MPI Project, \emph{Networking Support}: Shared Memory; InfiniBand/RoCE.
+\url{https://docs.open-mpi.org/en/main/tuning-apps/networking/shared-memory.html};
+\url{https://docs.open-mpi.org/en/main/tuning-apps/networking/ib-and-roce.html}.
+\end{thebibliography}
+\end{document}

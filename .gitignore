@@ -37,3 +37,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# MPI executable
+/pw3_mpi/mpi_ft
