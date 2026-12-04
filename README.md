@@ -14,15 +14,26 @@ DS/
 │   ├── server.c
 │   ├── protocol.h
 │   ├── Makefile
-│   ├── 01.tcp.file.transfer.tex
-│   └── 01.tcp.file.transfer.pdf
-└── pw2_rpc/                      # SunRPC / ONC RPC File Transfer
-    ├── client.c
-    ├── server.c
-    ├── file_utils.h
-    ├── filetransfer.x
+│   └── report/
+│       ├── 01.tcp.file.transfer.tex
+│       └── 01.tcp.file.transfer.pdf
+├── pw2_rpc/                      # SunRPC / ONC RPC File Transfer
+│   ├── client.c
+│   ├── server.c
+│   ├── file_utils.h
+│   ├── filetransfer.x
+│   ├── Makefile
+│   ├── tests/
+│   └── report/
+│       ├── 02.rpc.file.transfer.tex
+│       └── 02.rpc.file.transfer.pdf
+└── pw3_mpi/                      # MPI File Transfer
+    ├── mpi_file_transfer.c
     ├── Makefile
-    └── tests/
+    ├── tests/
+    └── report/
+        ├── 03.mpi.file.transfer.tex
+        └── 03.mpi.file.transfer.pdf
 ```
 
 Build products, generated RPC code, runtime storage, and temporary test runs are
@@ -34,7 +45,8 @@ Run these commands in Ubuntu/WSL:
 
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential rpcsvc-proto libtirpc-dev rpcbind python3
+sudo apt-get install build-essential rpcsvc-proto libtirpc-dev rpcbind python3 \
+    openmpi-bin libopenmpi-dev
 ```
 
 PW2 requires GNU Make 4.3 or later, available on Ubuntu 22.04 and later.
@@ -151,12 +163,64 @@ The sanitizer run uses `tests/lsan.supp` to suppress an observed allocation leak
 inside the installed libtirpc constructor when service lookup fails. Application
 RPC reply allocations remain checked.
 
+## PW3: MPI File Transfer
+
+Build with Open MPI's `mpicc` compiler wrapper:
+
+```bash
+cd ~/DS/pw3_mpi
+make
+```
+
+Run the self-contained demo:
+
+```bash
+mpirun -np 2 ./mpi_ft
+```
+
+Rank 0 serves the client ranks. Each client generates, uploads, and downloads
+four rank-specific files, including empty and exact-chunk inputs. For three
+concurrent clients, run `mpirun --oversubscribe -np 4 ./mpi_ft`.
+
+Run uploads and downloads as separate MPI jobs. These examples use a file
+created by the demo:
+
+```bash
+mpirun -np 2 ./mpi_ft STOR demo_rank_1_case_1.bin
+mpirun -np 2 ./mpi_ft RETR demo_rank_1_case_1.bin
+```
+
+The CLI accepts `STOR <filename>` and `RETR <filename>`, with `PUT` and `GET`
+as aliases. Filenames must be basenames without directory paths. Uploads read
+from `client_dir/`; downloads are saved there. The server uses `server_dir/`.
+Missing storage directories are created automatically. Transfers use 32,768-byte
+binary chunks and unique staging files with atomic publication.
+
+### Automated tests
+
+```bash
+cd ~/DS/pw3_mpi
+bash tests/run_tests.sh
+```
+
+Equivalent Make target: `make test`. All 29/29 regression checks pass, covering
+MD5 integrity, boundary sizes, aliases, smaller-file overwrites, concurrent
+clients, invalid requests, and injected I/O failures. A successful run ends with
+`All 29 regression checks passed (100%).` The script builds isolated copies under
+`pw3_mpi/.test-runs/` and removes its generated files through an exit trap.
+Verification uses local TCP loopback on Ubuntu/WSL.
+
+The [LaTeX report](pw3_mpi/report/03.mpi.file.transfer.tex) and
+[compiled PDF](pw3_mpi/report/03.mpi.file.transfer.pdf) describe the protocol,
+implementation, and verification results.
+
 ## Cleanup
 
 ```bash
 cd ~/DS
 make -C pw1_tcp clean
 make -C pw2_rpc clean
+make -C pw3_mpi clean
 ```
 
 PW2's next build regenerates `filetransfer.h`, `filetransfer_clnt.c`,
