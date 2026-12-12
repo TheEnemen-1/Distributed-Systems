@@ -40,3 +40,8 @@ Thumbs.db
 
 # MPI executable
 /pw3_mpi/mpi_ft
+
+# Practical Work 4: Word Count (MapReduce)
+/pw4_wordcount/wordcount
+/pw4_wordcount/*.o
+/pw4_wordcount/output/part-r-*

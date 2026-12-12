@@ -1,6 +1,6 @@
 # Distributed Systems Practical Works
 
-C implementations of file transfer for a university Distributed Systems course,
+C implementations of file transfer and MapReduce for a university Distributed Systems course,
 developed on Ubuntu/WSL.
 
 ## Layout
@@ -27,13 +27,18 @@ DS/
 │   └── report/
 │       ├── 02.rpc.file.transfer.tex
 │       └── 02.rpc.file.transfer.pdf
-└── pw3_mpi/                      # MPI File Transfer
-    ├── mpi_file_transfer.c
-    ├── Makefile
+├── pw3_mpi/                      # MPI File Transfer
+│   ├── mpi_file_transfer.c
+│   ├── Makefile
+│   ├── tests/
+│   └── report/
+│       ├── 03.mpi.file.transfer.tex
+│       └── 03.mpi.file.transfer.pdf
+└── pw4_wordcount/                # Practical Work 4: Word Count (MapReduce)
+    ├── src/
+    ├── input/
     ├── tests/
-    └── report/
-        ├── 03.mpi.file.transfer.tex
-        └── 03.mpi.file.transfer.pdf
+    └── Makefile
 ```
 
 Build products, generated RPC code, runtime storage, and temporary test runs are
@@ -214,6 +219,61 @@ The [LaTeX report](pw3_mpi/report/03.mpi.file.transfer.tex) and
 [compiled PDF](pw3_mpi/report/03.mpi.file.transfer.pdf) describe the protocol,
 implementation, and verification results.
 
+## PW4: Word Count (MapReduce)
+
+Build and run:
+
+`pw4_wordcount/` implements an in-memory C MapReduce engine with pthreads.
+
+```bash
+cd ~/DS/pw4_wordcount
+make
+./wordcount input/sample1.txt output 4 2
+cat output/part-r-* | sort
+make clean
+```
+
+Mapper and reducer counts default to 4 and 2. Words are ASCII alphanumeric runs,
+normalized to lowercase; punctuation and hyphens separate words. Long words
+are preserved. Empty input produces one empty file per reducer.
+
+The engine advances input splits to whitespace boundaries. Parallel mappers
+emit copied key/value pairs into DJB2 hash partitions guarded by separate
+mutexes. After all mappers join, parallel reducers sort independent partitions,
+group keys, and write sorted tab-separated word/count rows to part-r-00000,
+etc. Counts use size_t. Successful runs free all engine memory and locks.
+
+The output directory is created if needed. Previous numeric part-r-* files
+are replaced; unrelated files are preserved. Use dedicated output directories;
+concurrent processes must use separate directories. Calls to mr_run are
+serialized, and callbacks must not call it recursively. Input must be seekable
+text without NUL bytes. Memory use scales with the input and emitted pairs.
+Failures in allocation, I/O, or threading terminate with an error.
+
+### Automated tests
+
+```bash
+cd ~/DS/pw4_wordcount
+bash tests/run_tests.sh
+```
+
+The runner cleans build artifacts on exit. All 46 regression checks must pass.
+
+Builds enable -std=c11 -Wall -Wextra -Werror. Tests require Bash, Make, a C
+compiler, and Python 3. Exact sample counts and generated edge fixtures run with
+1x1, 4x2, and 8x4 mapper/reducer configurations. Tests also verify sorted unique
+partitions, stale partition cleanup, invalid counts, and I/O errors. Temporary
+test directories are removed automatically.
+
+Optional memory and undefined-behavior checks:
+
+```bash
+make clean
+make CFLAGS='-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie' LDFLAGS='-fsanitize=address,undefined -no-pie'
+ASAN_OPTIONS=detect_leaks=1 python3 tests/test_wordcount.py
+make clean
+```
+
 ## Cleanup
 
 ```bash
@@ -221,6 +281,7 @@ cd ~/DS
 make -C pw1_tcp clean
 make -C pw2_rpc clean
 make -C pw3_mpi clean
+make -C pw4_wordcount clean
 ```
 
 PW2's next build regenerates `filetransfer.h`, `filetransfer_clnt.c`,
