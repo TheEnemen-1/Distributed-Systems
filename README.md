@@ -38,7 +38,10 @@ DS/
     ├── src/
     ├── input/
     ├── tests/
-    └── Makefile
+    ├── Makefile
+    └── report/
+        ├── 04.word.count.tex
+        └── 04.word.count.pdf
 ```
 
 Build products, generated RPC code, runtime storage, and temporary test runs are

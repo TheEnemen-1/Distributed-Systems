@@ -1,0 +1,395 @@
+% !TeX program = pdflatex
+% Standalone report: no external image, source-code, or bibliography files.
+% Source-only report; compilation is intentionally deferred.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm,headheight=14pt]{geometry}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\fi
+\usepackage{lmodern}
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{enumitem}
+\usepackage{booktabs,array,tabularx}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{needspace}
+\usepackage{caption}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+\definecolor{ink}{HTML}{19334A}
+\definecolor{accent}{HTML}{246B8E}
+\definecolor{lightblue}{HTML}{EDF4F8}
+\definecolor{codebg}{HTML}{F7F8FA}
+\definecolor{codecomment}{HTML}{45674C}
+\newcommand{\studentname}{Nguy\~{\^e}n Minh Nh\d{\^a}t}
+\newcommand{\sid}{2410757}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.05}
+\captionsetup{font=small,labelfont=bf}
+\lstdefinestyle{source}{
+  language=C,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{codecomment},
+  stringstyle=\color{ink},
+  numbers=none,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  showspaces=false,
+  showtabs=false,
+  breaklines=true,
+  breakatwhitespace=false,
+  upquote=true,
+  tabsize=4,
+  frame=single,
+  framerule=0.3pt,
+  rulecolor=\color{black!20},
+  backgroundcolor=\color{codebg},
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  aboveskip=5pt,
+  belowskip=5pt,
+  captionpos=b
+}
+\lstdefinestyle{terminal}{style=source,language={},basicstyle=\ttfamily\footnotesize}
+\lstset{style=source,numbers=none}
+\hypersetup{
+  pdftitle={Distributed Systems - Practical Work 4: Word Count (MapReduce)},
+  pdfauthor={Nguyen Minh Nhat (2410757)},
+  pdfsubject={Custom C11 pthread MapReduce engine and Word Count verification}
+}
+\title{\vspace{-14mm}\textbf{Distributed Systems --- Practical Work 4}\\[4pt]
+  \Large Word Count (MapReduce)\\[4pt]\large Technical Report}
+\author{\studentname\\Student ID: \sid\\
+  \small University of Science and Technology of Hanoi (USTH)}
+\date{Individual submission --- 100\% of the work}
+
+\begin{document}
+\maketitle
+\vspace{-8mm}
+\section{Introduction and Problem Statement}
+Practical Work~4 (slides~42--43) implements Word Count in
+\texttt{pw4\_wordcount/} \cite{slides}. Following functional
+map/reduce \cite{functional} and the MapReduce model \cite{dean}, each token
+maps to $\langle w,1\rangle$; reduction aggregates equal keys:
+\[
+  C(w)=\sum_{i=1}^{N}\mathbf{1}[w_i=w].
+\]
+Independent chunks permit concurrent transformation before key-based
+aggregation (slides~8, 13, 21--22, 26, and~33--41). Each output row is a word
+and its count, separated by a tab.
+
+\section{Choice of MapReduce Implementation}
+Slide~42 permits Java/Hadoop but prefers C/C++ with a student-built framework
+(\emph{Invent yourself}). The Hadoop tutorial and Java WordCount example
+\cite{hadoop,javawordcount}, Docker deployment \cite{docker}, and single-node
+setup \cite{single} provide alternatives. C11 with POSIX threads
+\cite{pthreads} avoids JVM/HDFS setup and inter-process string serialization
+on the target multi-core Ubuntu/WSL workstation.
+
+The reusable \texttt{mapreduce.h}/\texttt{mapreduce.c} framework exposes
+\texttt{mr\_run}, \texttt{mr\_emit}, \texttt{MapperFunc}, and
+\texttt{ReducerFunc}; \texttt{wordcount.c} supplies callbacks and CLI validation.
+This separation supports reuse for PW5, \emph{The Longest Path}, with new
+callbacks, graph representation, and iteration control.
+
+\section{System Architecture and Implementation}
+Figure~\ref{fig:architecture} adapts slide~26 to shared memory. Shuffle occurs
+during Map; each reducer sorts its partition after the Map barrier.
+\begin{figure}[H]
+\centering
+\resizebox{0.64\linewidth}{!}{%
+\begin{tikzpicture}[>=Latex,
+  box/.style={draw=ink,fill=lightblue,rounded corners=2pt,
+    text width=40mm,minimum height=13mm,align=center,font=\small},
+  wide/.style={box,text width=140mm},
+  flow/.style={->,semithick,draw=ink}]
+\node[wide] (input) at (0,0)
+  {\textbf{Input file}\\Seekable text loaded by \texttt{mr\_run}};
+\node[wide] (split) at (0,-1.8)
+  {\textbf{Word-safe input splitting}\\Advance boundaries to whitespace;
+   assign disjoint $[\mathrm{start},\mathrm{end})$ ranges};
+\draw[flow] (input) -- (split);
+\node[box] (m0) at (-4.9,-3.7)
+  {\textbf{Mapper 0}\\\texttt{map\_wordcount}\\\texttt{mr\_emit(word,"1")}};
+\node[box] (m1) at (0,-3.7)
+  {\textbf{Mapper 1}\\\texttt{map\_wordcount}\\\texttt{mr\_emit(word,"1")}};
+\node[box] (mn) at (4.9,-3.7)
+  {\textbf{Mapper $M-1$}\\\texttt{map\_wordcount}\\\texttt{mr\_emit(word,"1")}};
+\foreach \m in {m0,m1,mn}
+  \draw[flow] (split.south) -- (\m.north);
+\node[wide] (hash) at (0,-5.6)
+  {\textbf{Shared-memory shuffle and hash partitioning}\\
+   DJB2(key) modulo $R$; one \texttt{pthread\_mutex\_t} per \texttt{Partition}};
+\foreach \m in {m0,m1,mn}
+  \draw[flow] (\m.south) -- (hash.north);
+\node[wide,fill=codebg,minimum height=10mm] (barrier) at (0,-7.2)
+  {\textbf{Map barrier:} \texttt{pthread\_join} all mapper threads};
+\draw[flow] (hash) -- (barrier);
+\node[box,text width=63mm,minimum height=19mm] (r0) at (-3.75,-9.2)
+  {\textbf{Reducer 0: exclusive partition}\\
+   \texttt{qsort} $\to$ key grouping\\
+   \texttt{reduce\_wordcount}};
+\node[box,text width=63mm,minimum height=19mm] (rn) at (3.75,-9.2)
+  {\textbf{Reducer $R-1$: exclusive partition}\\
+   \texttt{qsort} $\to$ key grouping\\
+   \texttt{reduce\_wordcount}};
+\draw[flow] (barrier.south) -- (r0.north);
+\draw[flow] (barrier.south) -- (rn.north);
+\node[wide] (out) at (0,-11.3)
+  {\textbf{Output files: one per reducer}\\
+   \texttt{part-r-00000}, \ldots, \texttt{part-r-}$\langle R-1\rangle$
+   (index padded to at least five digits)};
+\draw[flow] (r0.south) -- (out.north);
+\draw[flow] (rn.south) -- (out.north);
+\end{tikzpicture}
+}
+\caption{C/pthread MapReduce data flow. Boxes represent arbitrary thread counts;
+the phases do not overlap. Each output file is sorted by key; the collection
+is hash-partitioned rather than globally sorted.}
+\label{fig:architecture}
+\end{figure}
+\subsection{Splitting, mapping, and synchronization}
+For $B$ input bytes and $M$ mappers, \texttt{mr\_run} allocates nominal chunks
+of $\lfloor B/M\rfloor$ bytes, assigning an extra byte to the first
+$B\bmod M$ chunks. Each end is clamped to the preceding end and advanced
+to whitespace with \texttt{isspace}. Disjoint $[\mathrm{start},\mathrm{end})$
+ranges preserve words without duplicating bytes; empty ranges are valid.
+The input must be seekable text without embedded NULs; reads and closes are
+checked. \texttt{MapperArg} supplies the buffer, offsets, and callback.
+\texttt{mapper\_worker} makes one mutable NUL-terminated copy per nonempty
+split, invokes the callback once, and frees it. Splits may span several lines
+and need no final newline.
+
+\begin{lstlisting}[caption={Exact Word Count mapper callback.},label={lst:mapper}]
+static void map_wordcount(char *text) {
+    char *cursor = text;
+    while (*cursor) {
+        while (*cursor && !isalnum((unsigned char)*cursor)) cursor++;
+        char *word = cursor;
+        while (*cursor && isalnum((unsigned char)*cursor)) {
+            *cursor = (char)tolower((unsigned char)*cursor);
+            cursor++;
+        }
+        if (cursor == word) break;
+        if (*cursor) *cursor++ = '\0';
+        mr_emit(word, "1");
+    }
+}
+\end{lstlisting}
+
+The default C locale defines lowercase alphanumeric tokens; punctuation,
+hyphens, apostrophes, and whitespace separate words. Tokens are delimited
+in place without a fixed length limit. Each \texttt{KVPair} owns copied
+key/value strings; \texttt{Partition} holds \texttt{items}, \texttt{count},
+\texttt{capacity}, and a mutex. DJB2 starts at 5381 and updates
+$h\leftarrow33h+c$ using unsigned-long arithmetic:
+\[
+  p(w)=\operatorname{hash\_key}(w)\bmod R.
+\]
+\texttt{mr\_emit} copies strings before locking; appending and array growth
+(initial capacity 256, then doubling) occur under the destination lock.
+Equal words reach the same partition; collisions are resolved by full-key
+comparison during grouping. There is no combiner. Joining every mapper with
+\texttt{pthread\_join} forms the strict Map-to-Reduce barrier (slide~32).
+
+\subsection{Sorting, reduction, and resource handling}
+Each \texttt{reducer\_worker} exclusively owns one partition, uses
+\texttt{qsort}/\texttt{compare\_pairs} with \texttt{strcmp}, and groups contiguous
+equal keys. One reusable pointer array supplies group values to the callback.
+Since every value is one, group size is the exact sum:
+\begin{lstlisting}[caption={Exact reducer callback: group size is the sum of unit values.}]
+static void reduce_wordcount(const char *key, char **values,
+                             size_t count, FILE *out_fp) {
+    /* Every emitted value is one, so group length is the exact sum. */
+    (void)values;
+    fprintf(out_fp, "%s\t%zu\n", key, count);
+}
+\end{lstlisting}
+
+Counts use \texttt{size\_t}. Reducers write sorted rows to
+\texttt{output/part-r-\%05d} and check write/close errors; empty partitions
+produce empty files. The collection is hash-partitioned, not globally sorted.
+Old numeric partition files are replaced while unrelated files are retained.
+Successful runs release buffers, strings, arrays, and partition mutexes.
+The global \texttt{run\_lock} serializes calls; callbacks must protect shared
+application state and cannot invoke \texttt{mr\_run} recursively.
+Separate processes require separate output directories.
+
+Sorting takes $O(N_r\log N_r)$ key comparisons per partition; grouping is linear.
+All input and pairs remain in memory. Long whitespace-free spans and frequent
+keys can cause imbalance or lock contention. Thread counts are decimal integers
+in $[1,\texttt{INT\_MAX}]$, subject to OS resources. Allocation, pthread, and
+I/O errors terminate the process; directly written outputs may remain partial.
+There is no disk spill, dynamic scheduling, retry, or distributed recovery.
+
+\section{Verification and Experimental Results}
+The build uses \texttt{-std=c11 -Wall -Wextra -Werror -O2} and
+\texttt{-pthread}. Optional mapper/reducer counts default to 4 and 2.
+\begin{lstlisting}[style=terminal,caption={Build, run, and regression entry point.}]
+cd ~/DS/pw4_wordcount
+make
+./wordcount input/sample1.txt output 4 2
+cat output/part-r-* | sort
+bash tests/run_tests.sh
+# All 46 regression checks passed.
+\end{lstlisting}
+
+\texttt{sample1.txt} (slides~34--35) has 12 tokens and seven distinct words;
+\texttt{sample2.txt} (slide~41) has 38 tokens and 16 distinct words after
+hyphen/punctuation splitting. Table~\ref{tab:counts} preserves the exact
+expected counts from \texttt{tests/test\_wordcount.py}; a dash means absence.
+\begin{table}[H]
+\centering\small
+\caption{Exact lecture-fixture counts, verified with every thread configuration.}
+\label{tab:counts}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Word & Sample 1 & Sample 2 \\
+\midrule
+a        & -- & 1 \\
+be       & -- & 2 \\
+bitch    & -- & 2 \\
+bitches  & -- & 2 \\
+swatch   & 2  & 2 \\
+swiss    & -- & 5 \\
+switch   & -- & 1 \\
+switched & -- & 2 \\
+switches & -- & 1 \\
+three    & 2  & 2 \\
+to       & -- & 3 \\
+watch    & 2  & 4 \\
+watches  & 2  & -- \\
+which    & 2  & 4 \\
+wished   & -- & 1 \\
+wishes   & -- & 2 \\
+witch    & 1  & 4 \\
+witches  & 1  & -- \\
+\midrule
+Total tokens & 12 & 38 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Ten fixtures run in descending configurations $8\times4$, $4\times2$,
+$1\times1$ to verify identical counts and removal of stale partitions.
+Every run checks partition count, sorted unique keys, the exact dictionary,
+and preservation of \texttt{keep.txt}. Table~\ref{tab:tests} accounts for all
+46 checks.
+\begin{table}[H]
+\centering\small
+\caption{Regression check accounting from tests/test\_wordcount.py.}
+\label{tab:tests}
+\begin{tabularx}{\linewidth}{@{}Yr@{}}
+\toprule
+Coverage & Checks \\
+\midrule
+Two lecture samples, each in three configurations & 6 \\
+Empty, single word without newline, tiny two-word input, whitespace only & 12 \\
+Punctuation/case, 4096-character words, long line, deterministic random corpus & 12 \\
+Six invalid strings tested separately for mapper and reducer counts & 12 \\
+Missing input, output path that is a file, embedded NUL input & 3 \\
+Default invocation succeeds and produces two partitions & 1 \\
+\midrule
+Total passed & 46 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Test execution and outcome}
+\texttt{tests/run\_tests.sh} resolves the project root, sets \texttt{LC\_ALL=C},
+builds cleanly, and runs Python tests with temporary fixtures and a
+\texttt{make clean} exit trap. The tiny input contains two words;
+the long-word fixture joins two 4096-character forms with a hyphen.
+The long line repeats four words 2000 times; the random corpus uses a fixed
+seed and an independent regular-expression/\texttt{Counter} oracle.
+Invalid counts cover zero, negative, nonnumeric, trailing-junk, empty, and
+overflowing strings. Subprocesses have a 30-second timeout and reject
+sanitizer diagnostics.
+
+The previously executed strict build passed all 46 checks without warnings
+or errors. AddressSanitizer/LeakSanitizer and UndefinedBehaviorSanitizer
+runs also passed. Verification covers local correctness, not speedup or
+race-freedom; allocation, thread-creation, and output-write failures are not
+injected. No builds were rerun while editing this report.
+
+\section{Work Breakdown: Individual Contribution}
+\studentname{} (Student ID: \sid) completed 100\% of the work.
+Table~\ref{tab:work} addresses slide~43's individual task breakdown.
+\begin{table}[H]
+\centering\small
+\caption{Engineering phases completed by the author.}
+\label{tab:work}
+\begin{tabularx}{\linewidth}{@{}L{45mm}Y@{}}
+\toprule
+Phase & Contribution \\
+\midrule
+Framework design and pthread engine &
+Defined callbacks and ownership; implemented word-safe splitting, partition
+locks, mapper joins, sorting, grouping, output handling, and cleanup. \\
+Word Count application &
+Implemented lowercase alphanumeric tokenization, unit-pair emission,
+group-size aggregation, and CLI validation. \\
+Regression testing and edge cases &
+Established exact lecture counts, configuration invariance, long/tiny/empty
+fixtures, invalid-input checks, and sanitizer verification. \\
+Technical documentation &
+Documented interfaces, architecture, reproduction commands, observed results,
+and implementation limits in this report. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{thebibliography}{9}
+\footnotesize\setlength{\itemsep}{2pt}\setlength{\parskip}{0pt}
+\bibitem{slides}
+Tran Giang Son, \emph{Lecture 4: MapReduce}, Distributed Systems Course,
+ICT Department, University of Science and Technology of Hanoi (USTH),
+course lecture slides~1--43, especially Practical Work~4, slides~42--43.
+\bibitem{dean}
+Jeffrey Dean and Sanjay Ghemawat,
+\emph{MapReduce: Simplified Data Processing on Large Clusters},
+Proceedings of the 6th Symposium on Operating Systems Design and
+Implementation (OSDI), 2004, pp.~137--150.
+\url{https://www.usenix.org/conference/osdi-04/mapreduce-simplified-data-processing-large-clusters}.
+\bibitem{hadoop}
+Apache Software Foundation, \emph{Apache Hadoop: MapReduce Tutorial},
+reference documentation accompanying the course's MapReduce/Hadoop topics.
+\url{https://hadoop.apache.org/docs/stable/hadoop-mapreduce-client/hadoop-mapreduce-client-core/MapReduceTutorial.html}.
+\bibitem{pthreads}
+Linux man-pages project, \emph{pthreads(7): POSIX Threads}, documentation of
+the POSIX.1 threading interfaces (IEEE Std~1003.1).
+\url{https://man7.org/linux/man-pages/man7/pthreads.7.html}.
+
+\bibitem{functional}
+LearnPython.org, \emph{Map, Filter, Reduce}.
+\url{https://www.learnpython.org/en/Map,_Filter,_Reduce}.
+\bibitem{docker}
+Big Data Europe, \emph{Docker Hadoop}.
+\url{https://github.com/big-data-europe/docker-hadoop}.
+\bibitem{javawordcount}
+Java Code Geeks, \emph{Apache Hadoop WordCount Example}.
+\url{https://examples.javacodegeeks.com/java-development/enterprise-java/apache-hadoop/apache-hadoop-wordcount-example/}.
+\bibitem{single}
+Apache Software Foundation, \emph{Hadoop: Setting up a Single Node Cluster}.
+\url{https://hadoop.apache.org/docs/stable/hadoop-project-dist/hadoop-common/SingleCluster.html}.
+\end{thebibliography}
+\end{document}
