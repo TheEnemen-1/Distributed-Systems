@@ -34,14 +34,24 @@ DS/
 │   └── report/
 │       ├── 03.mpi.file.transfer.tex
 │       └── 03.mpi.file.transfer.pdf
-└── pw4_wordcount/                # Practical Work 4: Word Count (MapReduce)
+├── pw4_wordcount/                # Practical Work 4: Word Count (MapReduce)
+│   ├── src/
+│   ├── input/
+│   ├── tests/
+│   ├── Makefile
+│   └── report/
+│       ├── 04.word.count.tex
+│       └── 04.word.count.pdf
+└── pw5_longest_path/             # The Longest Path (MapReduce)
     ├── src/
     ├── input/
+    ├── output/
     ├── tests/
     ├── Makefile
+    ├── README.md
     └── report/
-        ├── 04.word.count.tex
-        └── 04.word.count.pdf
+        ├── 05.longest.path.tex
+        └── 05.longest.path.pdf
 ```
 
 Build products, generated RPC code, runtime storage, and temporary test runs are
@@ -276,6 +286,24 @@ make CFLAGS='-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined 
 ASAN_OPTIONS=detect_leaks=1 python3 tests/test_wordcount.py
 make clean
 ```
+
+## PW5: The Longest Path (MapReduce)
+
+Find all distinct paths tied at the maximum byte length across laptop listings.
+
+```bash
+cd ~/DS/pw5_longest_path
+make
+bash tests/run_tests.sh
+make
+./longestpath 4 2 output input/laptop1.txt
+```
+
+The test runner cleans generated output on exit; the final command regenerates
+it. The included listing has 85,564 paths and one longest path of 207 bytes.
+See [PW5 instructions](pw5_longest_path/README.md), the
+[LaTeX report](pw5_longest_path/report/05.longest.path.tex), and the
+[compiled PDF](pw5_longest_path/report/05.longest.path.pdf).
 
 ## Cleanup
 

@@ -45,3 +45,8 @@ Thumbs.db
 /pw4_wordcount/wordcount
 /pw4_wordcount/*.o
 /pw4_wordcount/output/part-r-*
+
+# Practical Work 5: The Longest Path
+/pw5_longest_path/longestpath
+/pw5_longest_path/tests/*.so
+/pw5_longest_path/tests/repeated-runs
